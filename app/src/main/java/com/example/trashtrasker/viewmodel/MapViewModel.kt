@@ -1,0 +1,44 @@
+package com.example.trashtrasker.viewmodel
+
+import android.app.Application
+import android.widget.Toast
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.trashtrasker.api.RetrofitClient
+import com.example.trashtrasker.models.MapPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// 1. Меняем ViewModel() на AndroidViewModel(application) для безопасного доступа к контексту
+class MapViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val _pointsState = MutableStateFlow<List<MapPoint>>(emptyList())
+    val pointsState: StateFlow<List<MapPoint>> = _pointsState
+
+    init {
+        fetchMarkers()
+    }
+
+    fun fetchMarkers() {
+        viewModelScope.launch {
+            try {
+                // 2. Вызываем getApiService, передавая контекст приложения getApplication()
+                val response = RetrofitClient.getApiService(getApplication())
+                    .getPoints()
+
+                _pointsState.value = response
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        getApplication(),
+                        "Ошибка загрузки маркеров: ${e.message}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+}
