@@ -1,6 +1,7 @@
 package com.example.trashtrasker.api
 
 import android.content.Context
+import com.example.trashtrasker.BuildConfig
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -9,9 +10,6 @@ import com.example.trashtrasker.TokenManager
 
 
 object RetrofitClient {
-    // ВАЖНО: Слеш в конце обязателен
-    private const val BASE_URL = "http://45.12.239.104:5000/"
-
     @Volatile
     private var retrofit: Retrofit? = null
     @Volatile
@@ -49,7 +47,7 @@ object RetrofitClient {
 
                 // Создаем сам Retrofit
                 val instance = Retrofit.Builder()
-                    .baseUrl(BASE_URL)
+                    .baseUrl(BuildConfig.SERVER_URL)
                     .client(client)
                     .addConverterFactory(GsonConverterFactory.create())
                     .build()

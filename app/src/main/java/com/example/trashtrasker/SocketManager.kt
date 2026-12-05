@@ -23,8 +23,7 @@ class SocketManager(
                 forceNew = true
                 reconnection = true
             }
-            // Используем полный IP-адрес из вашего лога
-            mSocket = IO.socket("http://45.12.239", opts)
+            mSocket = IO.socket(BuildConfig.SERVER_URL, opts)
 
             mSocket.on(Socket.EVENT_CONNECT) {
                 Log.d("DEBUG_SOCKET", "УРА! Соединение установлено!")

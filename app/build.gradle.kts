@@ -14,6 +14,7 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "SERVER_URL", "\"http://192.168.137.121:5000/\"")
 
         // Исправлено: buildConfigField использует запятые, а не точку с запятой
         buildConfigField("String", "MAPTILER_API_KEY", "\"${System.getenv("MAPTILER_API_KEY") ?: ""}\"")
