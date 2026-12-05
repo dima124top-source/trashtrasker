@@ -50,11 +50,13 @@ class MapManager(
     override fun onCreate(owner: LifecycleOwner) {
         // Инициализация конфигурации osmdroid
 
-        Configuration.getInstance().load(
+        val configuration = Configuration.getInstance()
+        configuration.load(
             activity.applicationContext,
             PreferenceManager.getDefaultSharedPreferences(activity.applicationContext)
         )
-        Configuration.getInstance().userAgentValue = "${activity.packageName}/1.0 (contact.d.aigishov@yandex.ru)"
+        configuration.userAgentValue = "${activity.packageName}/1.0 (contact.d.aigishov@yandex.ru)"
+        configuration.setDebugMapTileDownloader(BuildConfig.DEBUG)
 
         setupMap()
         requestLocationPermissionsAndEnableLocation()

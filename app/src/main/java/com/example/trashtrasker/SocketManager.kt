@@ -37,8 +37,8 @@ class SocketManager(
             }
 
             mSocket.on(Socket.EVENT_CONNECT_ERROR) { args ->
-                val err = args[0] as? Exception
-                Log.e("DEBUG_SOCKET", "ОШИБКА СОЕДИНЕНИЯ: ${err?.message}")
+                val error = args.firstOrNull() as? Throwable
+                Log.e("DEBUG_SOCKET", "Ошибка Socket.IO при подключении к ${BuildConfig.SERVER_URL}", error)
             }
 
             Log.d("DEBUG_SOCKET", "Пытаюсь подключиться к сокету...")
