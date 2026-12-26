@@ -19,7 +19,9 @@ class SocketManager(
     override fun onCreate(owner: LifecycleOwner) {
         try {
             Log.d("DEBUG_SOCKET", "Начинаю настройку сокета...")
+            val key = TokenManager(activity).getToken() ?: return
             val opts = IO.Options().apply {
+                extraHeaders = mapOf("Authorization" to listOf("Bearer $key"))
                 forceNew = true
                 reconnection = true
             }

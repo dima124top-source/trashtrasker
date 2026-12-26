@@ -1,0 +1,667 @@
+{
+  "type": "FeatureCollection",
+  "attribution": "\u00a9 OpenStreetMap contributors, ODbL 1.0 https://www.openstreetmap.org/copyright",
+  "boundary": "https://www.openstreetmap.org/way/137200109",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4610854,
+          58.3848558
+        ]
+      },
+      "properties": {
+        "osm": "7781900268",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4710552,
+          58.3844142
+        ]
+      },
+      "properties": {
+        "osm": "7781908340",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4141286,
+          58.3776154
+        ]
+      },
+      "properties": {
+        "osm": "7785131060",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4945531,
+          58.3849265
+        ]
+      },
+      "properties": {
+        "osm": "7796036671",
+        "updated": "2020-08-08",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.5103415,
+          58.3860359
+        ]
+      },
+      "properties": {
+        "osm": "7796048241",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.5106772,
+          58.3858156
+        ]
+      },
+      "properties": {
+        "osm": "7796048770",
+        "updated": "2020-08-08",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4980794,
+          58.3870519
+        ]
+      },
+      "properties": {
+        "osm": "7796049456",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4399529,
+          58.3796246
+        ]
+      },
+      "properties": {
+        "osm": "7817924060",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3869143,
+          58.3831001
+        ]
+      },
+      "properties": {
+        "osm": "7817924062",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4455284,
+          58.3769394
+        ]
+      },
+      "properties": {
+        "osm": "7837232265",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4411071,
+          58.3778911
+        ]
+      },
+      "properties": {
+        "osm": "7840049008",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3756242,
+          58.3794436
+        ]
+      },
+      "properties": {
+        "osm": "7843852477",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3716693,
+          58.3842322
+        ]
+      },
+      "properties": {
+        "osm": "7843852487",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3669016,
+          58.3866682
+        ]
+      },
+      "properties": {
+        "osm": "7843852496",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3662499,
+          58.3874885
+        ]
+      },
+      "properties": {
+        "osm": "7843852531",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3727314,
+          58.3889275
+        ]
+      },
+      "properties": {
+        "osm": "7843852817",
+        "updated": "2020-08-25",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3720716,
+          58.3885802
+        ]
+      },
+      "properties": {
+        "osm": "7843852818",
+        "updated": "2020-09-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.5145566,
+          58.3856365
+        ]
+      },
+      "properties": {
+        "osm": "8098558976",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.5118308,
+          58.3858622
+        ]
+      },
+      "properties": {
+        "osm": "8098558977",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.5036547,
+          58.3869262
+        ]
+      },
+      "properties": {
+        "osm": "8098558979",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4964248,
+          58.3862875
+        ]
+      },
+      "properties": {
+        "osm": "8098558983",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4853259,
+          58.3856773
+        ]
+      },
+      "properties": {
+        "osm": "8098558992",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4800318,
+          58.3857803
+        ]
+      },
+      "properties": {
+        "osm": "8098558997",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4624245,
+          58.383132
+        ]
+      },
+      "properties": {
+        "osm": "8098559024",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4551644,
+          58.3831067
+        ]
+      },
+      "properties": {
+        "osm": "8098559031",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4376288,
+          58.3831221
+        ]
+      },
+      "properties": {
+        "osm": "8098559044",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4067995,
+          58.3827446
+        ]
+      },
+      "properties": {
+        "osm": "8098559055",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3853311,
+          58.380861
+        ]
+      },
+      "properties": {
+        "osm": "8098559072",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3653017,
+          58.3900501
+        ]
+      },
+      "properties": {
+        "osm": "8098559109",
+        "updated": "2020-11-09",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4481417,
+          58.3773183
+        ]
+      },
+      "properties": {
+        "osm": "8116858771",
+        "updated": "2020-11-13",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4231871,
+          58.3786135
+        ]
+      },
+      "properties": {
+        "osm": "8278965185",
+        "updated": "2020-12-31",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4282925,
+          58.3768135
+        ]
+      },
+      "properties": {
+        "osm": "8278965188",
+        "updated": "2020-12-31",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4022747,
+          58.3747937
+        ]
+      },
+      "properties": {
+        "osm": "8363034105",
+        "updated": "2021-02-02",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4750233,
+          58.3835574
+        ]
+      },
+      "properties": {
+        "osm": "8369865564",
+        "updated": "2021-01-28",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.480727,
+          58.3840245
+        ]
+      },
+      "properties": {
+        "osm": "8369880303",
+        "updated": "2021-01-28",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4116172,
+          58.3737632
+        ]
+      },
+      "properties": {
+        "osm": "8369880304",
+        "updated": "2021-01-28",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4117578,
+          58.373062
+        ]
+      },
+      "properties": {
+        "osm": "8369906857",
+        "updated": "2021-01-28",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4556673,
+          58.3812025
+        ]
+      },
+      "properties": {
+        "osm": "8399354802",
+        "updated": "2021-02-06",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4444871,
+          58.381048
+        ]
+      },
+      "properties": {
+        "osm": "8399357855",
+        "updated": "2021-02-06",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4344002,
+          58.3801707
+        ]
+      },
+      "properties": {
+        "osm": "8414686498",
+        "updated": "2021-02-11",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3961377,
+          58.3830181
+        ]
+      },
+      "properties": {
+        "osm": "8434145815",
+        "updated": "2021-02-18",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.4004309,
+          58.3710321
+        ]
+      },
+      "properties": {
+        "osm": "8552986743",
+        "updated": "2021-03-23",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3648529,
+          58.389128
+        ]
+      },
+      "properties": {
+        "osm": "8552998950",
+        "updated": "2021-03-23",
+        "icon": "bin--1"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          97.3936982,
+          58.3824852
+        ]
+      },
+      "properties": {
+        "osm": "13037843873",
+        "updated": "2025-07-30",
+        "icon": "bin--1"
+      }
+    }
+  ]
+}

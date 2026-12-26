@@ -23,7 +23,7 @@ object RetrofitClient {
 
                 // Логгер (чтобы видеть запросы в Logcat)
                 val logging = HttpLoggingInterceptor().apply {
-                    level = HttpLoggingInterceptor.Level.BODY
+                    level = HttpLoggingInterceptor.Level.NONE
                 }
 
                 // Перехватчик, который автоматически добавляет токен в каждый запрос
@@ -41,6 +41,7 @@ object RetrofitClient {
 
                 // Создаем клиент OkHttp с логгером и авторизацией
                 val client = OkHttpClient.Builder()
+                    .followRedirects(false)
                     .addInterceptor(authInterceptor)
                     .addInterceptor(logging)
                     .build()

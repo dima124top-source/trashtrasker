@@ -12,10 +12,20 @@ data class UpdateFuelRequest(
     @SerializedName("id") val id: Int,
     @SerializedName("fuel_count") val fuel_count: Int,
     @SerializedName("user_lat") val user_lat: Double,
-    @SerializedName("user_lon") val user_lon: Double
+    @SerializedName("user_lon") val user_lon: Double,
+    @SerializedName("previous_count") val previousCount: Int
+)
+
+data class SiteRequest(
+    val id: Int?, val lat: Double, val lon: Double,
+    val total_capacity: Int, val fuel_count: Int,
+    val missing: Boolean, val revision: Int
 )
 
 interface MapApiService {
+    @POST("save_site")
+    suspend fun saveSite(@Body site: SiteRequest): Response<Void>
+
 
     // 2. ДОБАВЛЯЕМ МЕТОД АВТОРИЗАЦИИ СЮДА
     @POST("api/auth/google") // Проверьте этот эндпоинт, когда будете настраивать сервер!

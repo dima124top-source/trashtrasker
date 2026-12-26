@@ -1,0 +1,7 @@
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false"/>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">192.168.31.138</domain>
+        <trust-anchors><certificates src="@raw/rig"/></trust-anchors>
+    </domain-config>
+</network-security-config>

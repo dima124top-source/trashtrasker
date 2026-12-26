@@ -1,44 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout
-    xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="250dp"
-    android:layout_height="wrap_content"
-    android:background="@android:color/white"
-    android:elevation="4dp"
-    android:orientation="vertical"
-    android:padding="12dp">
-
-    <TextView
-        android:id="@+id/bubble_title"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:textColor="#000000"
-        android:textSize="16sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/bubble_description"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:paddingTop="4dp"
-        android:text="Заполнено: 0 из 20"
-        android:textColor="#333333" />
-
-    <!-- Ползунок для выбора количества -->
-    <SeekBar
-        android:id="@+id/tank_seekbar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:max="20" />
-
-    <Button
-        android:id="@+id/btn_tank_full"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="Сохранить"
-        android:backgroundTint="#4CAF50"
-        android:textColor="@android:color/white" />
-
-</LinearLayout>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="20dp">
+        <View android:layout_width="38dp" android:layout_height="4dp" android:layout_gravity="center"
+            android:background="#BAC7C0" android:layout_marginBottom="14dp"/>
+        <TextView android:id="@+id/bubble_title" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:textStyle="bold" android:textSize="19sp"
+            android:textColor="?android:attr/textColorPrimary"/>
+        <TextView android:id="@+id/address" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="4dp" android:textColor="#54605D"/>
+        <com.example.trashtrasker.BinStrip android:id="@+id/strip" android:layout_width="match_parent"
+            android:layout_height="86dp" android:layout_marginTop="10dp"/>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="6dp" android:gravity="center" android:text="Полных баков"/>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical">
+            <Button android:id="@+id/minus" android:layout_width="56dp" android:layout_height="64dp"
+                xmlns:app="http://schemas.android.com/apk/res-auto" app:backgroundTint="#DFF5E9" app:cornerRadius="15dp" android:textColor="#007450" android:padding="0dp" android:text="−" android:textSize="24sp"
+                android:contentDescription="Убрать один полный бак"/>
+            <TextView android:id="@+id/bubble_description" android:layout_width="0dp"
+                android:layout_weight="1" android:layout_height="wrap_content" android:gravity="center"
+                android:textStyle="bold" android:textSize="26sp" android:textColor="?android:attr/textColorPrimary"/>
+            <Button android:id="@+id/plus" android:layout_width="56dp" android:layout_height="64dp"
+                xmlns:app="http://schemas.android.com/apk/res-auto" app:backgroundTint="#DFF5E9" app:cornerRadius="15dp" android:textColor="#007450" android:padding="0dp" android:text="＋" android:textSize="24sp"
+                android:contentDescription="Добавить один полный бак"/>
+        </LinearLayout>
+        <SeekBar android:id="@+id/tank_seekbar" android:layout_width="match_parent"
+            android:layout_height="48dp" android:contentDescription="Количество полных баков"/>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+            <Button android:id="@+id/empty" style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:paddingHorizontal="0dp" android:textAllCaps="false" android:text="Пусто"/>
+            <Button android:id="@+id/half" style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="0dp" android:layout_weight="1.5" android:layout_height="wrap_content"
+                android:paddingHorizontal="0dp" android:textAllCaps="false" android:text="Половина"/>
+            <Button android:id="@+id/full" style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                android:paddingHorizontal="0dp" android:textAllCaps="false" android:text="Все"/>
+        </LinearLayout>
+        <TextView android:id="@+id/radius" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:padding="8dp" android:textColor="#295F4C" android:background="#EAF7EF"/>
+        <Button xmlns:app="http://schemas.android.com/apk/res-auto" app:cornerRadius="16dp" android:id="@+id/btn_tank_full" android:layout_width="match_parent"
+            android:layout_height="56dp" android:textAllCaps="false" android:text="Сохранить"/>
+        <Button android:id="@+id/edit_site" style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textAllCaps="false" android:text="Изменить площадку"/>
+    </LinearLayout>
+</ScrollView>

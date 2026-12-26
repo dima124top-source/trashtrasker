@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TrashTracker · Богучаны</title>
+<link rel="stylesheet" href="/leaflet/leaflet.css"><link rel="stylesheet" href="/style.css"></head>
+<body>
+<form id="login" class="card" hidden>
+<strong><i data-lucide="trash-2"></i> TrashTracker</strong><h2>Вход в панель</h2>
+<label>Логин<input name="name" autocomplete="username" value="admin" required></label>
+<label>Пароль<input name="key" type="password" autocomplete="current-password" required></label>
+<p class="error"></p><button class="primary">Войти</button></form>
+<div id="app" hidden><aside><strong><i data-lucide="trash-2"></i> TrashTracker</strong><nav></nav>
+<footer><button data-page="settings"><i data-lucide="settings"></i>Настройки</button>
+<button id="logout"><b id="avatar">A</b><span id="user"></span><i data-lucide="log-out"></i></button></footer></aside>
+<main><header><h1></h1><span class="city"><i data-lucide="map-pin"></i>Богучаны</span><button id="sync"></button><button id="add" class="primary"><i data-lucide="plus"></i>Добавить площадку</button></header>
+<div id="stats"></div><div id="middle"><section id="atlas" class="card"><div class="head"><h2>Карта площадок</h2><button id="expand" aria-label="Развернуть карту"></button></div><div id="map"></div></section><section class="card" id="chart"></section></div>
+<div id="detail"></div></main></div>
+<dialog><form id="site"><div class="head"><h2></h2><button type="button" id="close" aria-label="Закрыть"><i data-lucide="x"></i></button></div><div id="fields"></div><p class="error"></p><button class="primary">Сохранить</button></form></dialog>
+<div id="toast" hidden></div>
+<script src="/leaflet/leaflet.js"></script><script src="/icons.js"></script><script src="/app.js"></script></body></html>

@@ -1,12 +1,10 @@
 package com.example.trashtrasker
 
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.drawable.BitmapDrawable
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.Point
 import android.location.Location
-import android.preference.PreferenceManager
 import android.util.Log
 import android.widget.Button
 import android.widget.SeekBar
@@ -25,296 +23,289 @@ import com.example.trashtrasker.api.UpdateFuelRequest
 import com.example.trashtrasker.databinding.ActivityMainBinding
 import com.example.trashtrasker.models.MapPoint
 import com.example.trashtrasker.viewmodel.MapViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.osmdroid.config.Configuration
-import org.osmdroid.tileprovider.tilesource.TileSourceFactory
-import org.osmdroid.util.GeoPoint
-import org.osmdroid.views.overlay.FolderOverlay
-import org.osmdroid.views.overlay.Marker
-import org.osmdroid.views.overlay.infowindow.MarkerInfoWindow
-import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
-import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.location.LocationComponentActivationOptions
+import org.maplibre.android.location.modes.CameraMode
+import org.maplibre.android.maps.MapLibreMap
 
 class MapManager(
     private val activity: AppCompatActivity,
     private val binding: ActivityMainBinding,
-    private val viewModel: MapViewModel
+    private val viewModel: MapViewModel,
+    private val firstLaunch: Boolean
 ) : DefaultLifecycleObserver {
-
-    private lateinit var myLocationOverlay: MyLocationNewOverlay
-    private val markersCache = HashMap<Int, Marker>()
-    private val LOCATION_PERMISSION_REQUEST_CODE = 1
-
+    private var map: MapLibreMap? = null
+    private var dialog: android.app.Dialog? = null
+    private val pages = TrackerPages(activity, binding, { redraw() }) { feature ->
+        val p = feature.geometry() as Point
+        map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(p.latitude(),p.longitude()),16.0))
+        if (feature.hasProperty("osm")) showOsmSite(feature)
+        else showPoint(feature.getNumberProperty("site").toInt())
+    }
+    private fun redraw(): Unit = binding.pins.update(pages.filtered().filter { pages.visible(it) })
     override fun onCreate(owner: LifecycleOwner) {
-        // Инициализация конфигурации osmdroid
-
-        val configuration = Configuration.getInstance()
-        configuration.load(
-            activity.applicationContext,
-            PreferenceManager.getDefaultSharedPreferences(activity.applicationContext)
-        )
-        configuration.userAgentValue = "${activity.packageName}/1.0 (contact.d.aigishov@yandex.ru)"
-        configuration.setDebugMapTileDownloader(BuildConfig.DEBUG)
-
-        setupMap()
-        requestLocationPermissionsAndEnableLocation()
-        subscribeToViewModel()
-
-        // Кнопка центрирования на пользователе
-        binding.fabCenterLocation.setOnClickListener {
-            centerMapOnUserLocation()
+        pages.setup()
+        binding.mapView.addOnDidFailLoadingMapListener { error ->
+            Log.e("TrashMap", error)
+            message("Не удалось загрузить карту")
         }
-    }
-
-    private fun setupMap() {
-        binding.mapView.setTileSource(TileSourceFactory.MAPNIK)
-        binding.mapView.setBuiltInZoomControls(true)
-        binding.mapView.setMultiTouchControls(true)
-        binding.mapView.controller.setZoom(10.0)
-        binding.mapView.controller.setCenter(GeoPoint(58.385627, 97.478556))
-
-        myLocationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(activity), binding.mapView)
-        binding.mapView.overlays.add(myLocationOverlay)
-    }
-
-    fun refreshData() {
-        viewModel.fetchMarkers()
-    }
-
-    private fun subscribeToViewModel() {
-        activity.lifecycleScope.launch {
-            activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.pointsState.collect { points ->
-                    updateMarkers(points)
+        binding.mapView.getMapAsync { controller ->
+            if (firstLaunch) {
+                controller.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(58.381, 97.440), 11.5))
+            }
+            controller.setStyle("https://tiles.openfreemap.org/styles/liberty") {
+                if (activity.isDestroyed) return@setStyle
+                map = controller
+                binding.pins.controller = controller
+                controller.addOnCameraMoveListener { binding.pins.postInvalidateOnAnimation() }
+                controller.addOnCameraIdleListener { binding.pins.invalidate() }
+                controller.addOnMapLongClickListener { position ->
+                    dialog?.dismiss()
+                    dialog = editor.open(position.latitude, position.longitude)
+                    true
                 }
+                controller.addOnMapClickListener { position ->
+                    val screen = controller.projection.toScreenLocation(position)
+                    val hit = binding.pins.hit(screen)
+                    if (hit != null) {
+                        if (hit.hasProperty("osm")) showOsmSite(hit)
+                        else showPoint(hit.getNumberProperty("site").toInt())
+                    }
+                    hit != null
+                }
+                updateMarkers(viewModel.pointsState.value)
+                enableLocation()
             }
         }
+        if (!hasLocation()) requestLocation()
+        binding.fabCenterLocation.setOnClickListener {
+            val location = map?.locationComponent
+            when {
+                !hasLocation() -> requestLocation()
+                location == null || !location.isLocationComponentActivated -> message("Карта загружается")
+                else -> location.setCameraMode(CameraMode.TRACKING, 750L, 15.0, null, null, null)
+            }
+        }
+        activity.lifecycleScope.launch {
+            activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.pointsState.collect { updateMarkers(it) }
+            }
+        }
+    }
+
+    private fun message(text: String) = Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+
+    private fun hasLocation() = listOf(android.Manifest.permission.ACCESS_FINE_LOCATION,
+        android.Manifest.permission.ACCESS_COARSE_LOCATION).any {
+        ContextCompat.checkSelfPermission(activity, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestLocation() = ActivityCompat.requestPermissions(activity,
+        arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION), 1)
+
+    @android.annotation.SuppressLint("MissingPermission")
+    fun enableLocation() {
+        val controller = map ?: return
+        val style = controller.style ?: return
+        if (!hasLocation()) return
+        val component = controller.locationComponent
+        if (!component.isLocationComponentActivated) {
+            component.activateLocationComponent(
+                LocationComponentActivationOptions.builder(activity, style).build()
+            )
+        }
+        component.isLocationComponentEnabled = true
+    }
+
+    fun refreshData() = viewModel.fetchMarkers()
+
+    private val editor by lazy { SiteEditor(activity) { viewModel.fetchMarkers() } }
+
+    private val osmSites by lazy {
+        activity.assets.open("boguchany.geojson").bufferedReader().use {
+            FeatureCollection.fromJson(it.readText()).features().orEmpty()
+        }
+    }
+
+    private fun showOsmSite(feature: Feature) {
+        dialog?.dismiss()
+        val id = feature.getStringProperty("osm")
+        val date = feature.getStringProperty("updated")
+        val point = feature.geometry() as Point
+        dialog = androidx.appcompat.app.AlertDialog.Builder(activity)
+            .setTitle("Богучаны · площадка ТКО")
+            .setMessage("Не проверено на месте.\nКоличество баков и заполненность неизвестны.\n\n" +
+                "${point.latitude()}, ${point.longitude()}\nOpenStreetMap · правка от $date")
+            .setPositiveButton("Проверить") { _, _ ->
+                dialog = editor.open(point.latitude(), point.longitude(), osm = true)
+            }
+            .setNegativeButton("Закрыть", null)
+            .setNeutralButton("Источник") { _, _ ->
+                val url = android.net.Uri.parse("https://www.openstreetmap.org/node/$id")
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, url)
+                try { activity.startActivity(intent) }
+                catch (_: android.content.ActivityNotFoundException) { message(url.toString()) }
+            }.show()
     }
 
     private fun updateMarkers(points: List<MapPoint>) {
-        val iconGreen = getColoredTrashIcon(0)
-        val iconCyan = getColoredTrashIcon(40)
-        val iconYellow = getColoredTrashIcon(75)
-        val iconRed = getColoredTrashIcon(95)
-
-        fun getCachedIcon(percent: Int) = when {
-            percent == 0 -> iconGreen
-            percent < 50 -> iconCyan
-            percent < 90 -> iconYellow
-            else -> iconRed
-        }
-
-        var folderOverlay = binding.mapView.overlays.find { it is FolderOverlay } as? FolderOverlay
-        if (folderOverlay == null) {
-            folderOverlay = FolderOverlay()
-            binding.mapView.overlays.add(folderOverlay)
-        }
-
-        points.forEach { point ->
-            val percent = if (point.totalCapacity > 0) {
-                (point.fuelCount.toDouble() / point.totalCapacity * 100).toInt()
-            } else 0
-
-            val existingMarker = markersCache[point.id]
-            if (existingMarker != null) {
-                // Если маркер уже есть, плавно меняем иконку
-                existingMarker.icon = getCachedIcon(percent)
-            } else {
-                // Если маркера нет, создаем новый
-                val marker = Marker(binding.mapView).apply {
-                    position = GeoPoint(point.lat, point.lng)
-                    icon = getCachedIcon(percent)
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                    infoWindow = createInfoWindow(this, point)
-                }
-                markersCache[point.id] = marker
-                folderOverlay.add(marker)
+        // MapLibre can round coordinates when reading rendered features.
+        val distance = FloatArray(1)
+        val candidates = osmSites.filter { feature ->
+            val p = feature.geometry() as Point
+            points.none { site ->
+                Location.distanceBetween(p.latitude(), p.longitude(), site.lat, site.lng, distance)
+                distance[0] < 1f
             }
         }
-        binding.mapView.invalidate()
+        val features = candidates + points.map { point ->
+            Feature.fromGeometry(Point.fromLngLat(point.lng, point.lat)).apply {
+                addNumberProperty("site", point.id)
+                addStringProperty("detail", if (point.missing) "Площадка отсутствует"
+                    else "Полных: ${point.fuelCount} из ${point.totalCapacity}")
+                addStringProperty("icon", "bin-${if (point.missing) -2 else percent(point.fuelCount, point.totalCapacity)}")
+            }
+        }
+        pages.update(features)
+        redraw()
     }
-
-    private fun createInfoWindow(currentMarker: Marker, point: MapPoint): MarkerInfoWindow {
-        return object : MarkerInfoWindow(R.layout.marker_window, binding.mapView) {
-            override fun onOpen(item: Any?) {
-                val currentPointId =
-                    markersCache.filterValues { it == currentMarker }.keys.firstOrNull() ?: point.id
-                val currentServerPoint =
-                    viewModel.pointsState.value.find { it.id == currentPointId } ?: point
-
-                val title = mView.findViewById<TextView>(R.id.bubble_title)
-                val description = mView.findViewById<TextView>(R.id.bubble_description)
-                val btnSave = mView.findViewById<Button>(R.id.btn_tank_full)
-                val seekBar = mView.findViewById<SeekBar>(R.id.tank_seekbar)
-
-                title.text = "Площадка №${currentServerPoint.id}"
-                seekBar.max = currentServerPoint.totalCapacity
-
-                fun getPercentColor(pct: Int): Int = when {
-                    pct == 0 -> Color.parseColor("#4CAF50")
-                    pct < 50 -> Color.parseColor("#00BCD4")
-                    pct < 90 -> Color.parseColor("#FFC107")
-                    else -> Color.parseColor("#F44336")
+    private fun showPoint(id: Int) {
+        dialog?.dismiss()
+        val current = viewModel.pointsState.value.find { it.id == id } ?: return
+        if (current.missing) {
+            dialog = editor.open(current.lat, current.lng, current)
+            return
+        }
+        val view = activity.layoutInflater.inflate(R.layout.marker_window, null)
+        view.findViewById<Button>(R.id.edit_site).setOnClickListener {
+            val latest = viewModel.pointsState.value.find { it.id == id } ?: return@setOnClickListener
+            dialog?.dismiss()
+            dialog = editor.open(latest.lat, latest.lng, latest)
+        }
+        val popup = com.google.android.material.bottomsheet.BottomSheetDialog(activity)
+        popup.setContentView(view)
+        popup.behavior.skipCollapsed = true
+        popup.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+        view.findViewById<TextView>(R.id.address).text = pages.address(current.lat,current.lng)
+        val strip = view.findViewById<BinStrip>(R.id.strip)
+        val radius = view.findViewById<TextView>(R.id.radius)
+        dialog = popup
+        val slider = view.findViewById<SeekBar>(R.id.tank_seekbar)
+        strip.choose = { slider.progress = it }
+        val description = view.findViewById<TextView>(R.id.bubble_description)
+        view.findViewById<TextView>(R.id.bubble_title).text = "Площадка №$id"
+        val minus = view.findViewById<Button>(R.id.minus)
+        val plus = view.findViewById<Button>(R.id.plus)
+        val save = view.findViewById<Button>(R.id.btn_tank_full)
+        var original = viewModel.pointsState.value.firstOrNull { it.id == id }?.fuelCount ?: return
+        var saving = false
+        fun render(count: Int) {
+            strip.update(count,slider.max)
+            description.text = "$count из ${slider.max}"
+            minus.isEnabled = count > 0
+            plus.isEnabled = count < slider.max
+            save.isEnabled = !saving && count != original
+            save.text = if (saving) "Сохраняем…" else if (count == original) "Сохранить" else "Сохранить · $original → $count"
+        }
+        slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) = render(progress)
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        minus.setOnClickListener { slider.incrementProgressBy(-1) }
+        plus.setOnClickListener { slider.incrementProgressBy(1) }
+        view.findViewById<Button>(R.id.empty).setOnClickListener { slider.progress = 0 }
+        view.findViewById<Button>(R.id.half).setOnClickListener { slider.progress = (slider.max + 1) / 2 }
+        view.findViewById<Button>(R.id.full).setOnClickListener { slider.progress = slider.max }
+        save.apply {
+            setOnClickListener {
+                val point = viewModel.pointsState.value.find { it.id == id } ?: return@setOnClickListener
+                val location = map?.locationComponent?.takeIf {
+                    hasLocation() && it.isLocationComponentActivated && it.isLocationComponentEnabled
+                }?.lastKnownLocation
+                if (location == null) {
+                    message("Координаты ещё не определены")
+                    return@setOnClickListener
                 }
-
-                // Слушаем обновления от сервера, пока открыто окошко
-                val job = activity.lifecycleScope.launch {
-                    viewModel.pointsState.collect { updatedPoints ->
-                        val serverPoint = updatedPoints.find { it.id == currentServerPoint.id }
-                        serverPoint?.let { refreshed ->
-                            if (!seekBar.isPressed) {
-                                seekBar.progress = refreshed.fuelCount
-                                description.text =
-                                    "Заполнено: ${refreshed.fuelCount} из ${refreshed.totalCapacity}"
-                                val serverPercent =
-                                    if (refreshed.totalCapacity > 0) (refreshed.fuelCount * 100 / refreshed.totalCapacity) else 0
-                                description.setTextColor(getPercentColor(serverPercent))
-                            }
-                        }
-                    }
-                }
-
-                // Изменение цвета в реальном времени при перетаскивании ползунка
-                seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                        if (fromUser) {
-                            description.text =
-                                "Заполнено: $progress из ${currentServerPoint.totalCapacity}"
-                            val livePercent =
-                                if (currentServerPoint.totalCapacity > 0) (progress * 100 / currentServerPoint.totalCapacity) else 0
-                            description.setTextColor(getPercentColor(livePercent))
-                        }
-                    }
-
-                    override fun onStartTrackingTouch(sb: SeekBar?) {}
-                    override fun onStopTrackingTouch(sb: SeekBar?) {}
-                })
-
-                btnSave.text = "Сохранить"
-                btnSave.setOnClickListener {
-                    val userLocation = myLocationOverlay.myLocation
-                    if (userLocation != null && myLocationOverlay.isMyLocationEnabled) {
-                        val results = FloatArray(1)
-                        Location.distanceBetween(
-                            userLocation.latitude,
-                            userLocation.longitude,
-                            currentMarker.position.latitude,
-                            currentMarker.position.longitude,
-                            results
-                        )
-                        val distanceInMeters =
-                            results[0] // Исправлено получение элемента из массива
-
-                        if (distanceInMeters <= 100.0f) {
-                            updateFuelStatus(
-                                currentServerPoint.id,
-                                seekBar.progress,
-                                userLocation.latitude,
-                                userLocation.longitude
-                            )
-                            job.cancel()
-                            close()
-                        } else {
-                            val distanceToGo = (distanceInMeters - 100.0f).toInt()
-                            Toast.makeText(
-                                activity,
-                                "Вы слишком далеко! Осталось $distanceToGo м.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    } else {
-                        Toast.makeText(
-                            activity,
-                            "GPS координаты не определены!",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                val results = FloatArray(1)
+                Location.distanceBetween(location.latitude, location.longitude, point.lat, point.lng, results)
+                if (results[0] > 100f) {
+                    message("Слишком далеко. Осталось ${kotlin.math.ceil(results[0] - 100f).toInt()} м")
+                } else {
+                    saving = true
+                    render(slider.progress)
+                    updateFuelStatus(id, slider.progress, location.latitude, location.longitude, original) { ok ->
+                        saving = false
+                        if (ok) popup.dismiss() else render(slider.progress)
                     }
                 }
             }
         }
+        slider.max = 0
+        popup.show()
+        val job = activity.lifecycleScope.launch {
+            viewModel.pointsState.collect { points ->
+                val point = points.find { it.id == id }
+                if (point == null || point.missing) popup.dismiss()
+                else if (!saving && (slider.max != point.totalCapacity || point.fuelCount != original)) {
+                    if (slider.progress != original && slider.max == point.totalCapacity) {
+                        message("Данные изменились. Проверьте новое количество")
+                    }
+                    original = point.fuelCount
+                    slider.max = point.totalCapacity
+                    slider.progress = point.fuelCount
+                    render(slider.progress)
+                }
+            }
+        }
+        val distanceJob = activity.lifecycleScope.launch {
+            while (popup.isShowing) {
+                val loc = map?.locationComponent?.takeIf {
+                    hasLocation() && it.isLocationComponentActivated && it.isLocationComponentEnabled
+                }?.lastKnownLocation
+                radius.text = if (loc == null) "Местоположение ещё не определено" else {
+                    val distance = FloatArray(1)
+                    Location.distanceBetween(loc.latitude,loc.longitude,current.lat,current.lng,distance)
+                    if (distance[0] <= 100f) "Вы в радиусе 100 м"
+                    else "До площадки ${distance[0].toInt()} м · Нужен радиус 100 м"
+                }
+                kotlinx.coroutines.delay(2000)
+            }
+        }
+        popup.setOnDismissListener { job.cancel(); distanceJob.cancel() }
     }
 
-    private fun updateFuelStatus(id: Int, fullValue: Int, lat: Double, lng: Double) {
-        activity.lifecycleScope.launch(Dispatchers.IO) {
+    override fun onStart(owner: LifecycleOwner) = binding.mapView.onStart()
+    override fun onResume(owner: LifecycleOwner) = binding.mapView.onResume()
+    override fun onPause(owner: LifecycleOwner) = binding.mapView.onPause()
+    override fun onStop(owner: LifecycleOwner) = binding.mapView.onStop()
+    override fun onDestroy(owner: LifecycleOwner) {
+        dialog?.dismiss()
+        binding.pins.controller = null
+        map = null
+        binding.mapView.onDestroy()
+    }
+    private fun updateFuelStatus(id: Int, count: Int, lat: Double, lng: Double,
+                                 original: Int, done: (Boolean) -> Unit) {
+        activity.lifecycleScope.launch {
             try {
-                val request = UpdateFuelRequest(
-                    id = id,
-                    fuel_count = fullValue,
-                    user_lat = lat,
-                    user_lon = lng
-                )
+                val request = UpdateFuelRequest(id, count, lat, lng, original)
                 val response = RetrofitClient.getApiService(activity).updateFuelStatus(request)
-                withContext(Dispatchers.Main) {
-                    if (response.isSuccessful) {
-                        Toast.makeText(activity, "Статус обновлен!", Toast.LENGTH_SHORT).show()
-                        viewModel.fetchMarkers()
-                    } else {
-                        val errorBody = response.errorBody()?.string() ?: "Нет описания"
-                        Log.e("SERVER_ERROR", "Код: ${response.code()}, Текст: $errorBody")
-                        Toast.makeText(
-                            activity,
-                            "Сервер вернул ошибку: ${response.code()}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                when {
+                    response.isSuccessful -> message("Количество сохранено")
+                    response.code() == 409 -> message("Количество уже изменили. Проверьте данные")
+                    response.code() == 403 -> message("Подойдите к площадке на 100 м")
+                    else -> message("Ошибка сохранения: ${response.code()}")
                 }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(activity, "Ошибка сети: ${e.message}", Toast.LENGTH_SHORT).show()
-                }
+                done(response.isSuccessful)
+                if (response.isSuccessful || response.code() == 409) viewModel.fetchMarkers()
+            } catch (e: java.io.IOException) {
+                message("Нет связи с сервером. Попробуйте ещё раз")
+                done(false)
             }
         }
     }
-    private fun getColoredTrashIcon(percent: Int): BitmapDrawable {
-        val originalIcon = ContextCompat.getDrawable(activity, R.drawable.ic_trash_bin)
-        val sizeInPx = (40 * activity.resources.displayMetrics.density).toInt()
-        val bitmap = Bitmap.createBitmap(sizeInPx, sizeInPx, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        val color = when {
-            percent == 0 -> Color.GREEN
-            percent < 50 -> Color.CYAN
-            percent < 90 -> Color.YELLOW
-            else -> Color.RED
-        }
-        originalIcon?.let { icon ->
-            icon.setBounds(0, 0, canvas.width, canvas.height)
-            icon.setTint(color)
-            icon.draw(canvas)
-        }
-        return BitmapDrawable(activity.resources, bitmap)
-    }
-
-    private fun centerMapOnUserLocation() {
-        val location = myLocationOverlay.myLocation
-        if (location != null) {
-            binding.mapView.controller.animateTo(location)
-        } else {
-            Toast.makeText(activity, "Местоположение еще не определено", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun requestLocationPermissionsAndEnableLocation() {
-        if (ContextCompat.checkSelfPermission(activity, android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(
-                activity,
-                arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION),
-                LOCATION_PERMISSION_REQUEST_CODE
-            )
-        } else {
-            enableLocation()
-        }
-    }
-
-    fun enableLocation() {
-        if (::myLocationOverlay.isInitialized) {
-            myLocationOverlay.enableMyLocation()
-            myLocationOverlay.enableFollowLocation()
-        }
-    }
-
-    override fun onResume(owner: LifecycleOwner) { binding.mapView.onResume() }
-    override fun onPause(owner: LifecycleOwner) { binding.mapView.onPause() }
 }
-

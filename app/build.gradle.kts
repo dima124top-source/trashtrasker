@@ -1,8 +1,13 @@
+
 plugins {
     alias(libs.plugins.android.application)
 }
 
+val useLan = file("src/lan/res/raw/rig.crt").isFile && !providers.gradleProperty("usbOnly").isPresent
+val trackerUrl = if (useLan) "https://192.168.31.138:8443/" else "http://127.0.0.1:15052/"
+
 android {
+    if (useLan) sourceSets.getByName("debug").res.srcDir("src/lan/res")
     namespace = "com.example.trashtrasker"
     compileSdk = 36 // Исправлено: просто присваивание значения
 
@@ -14,7 +19,7 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "SERVER_URL", "\"http://192.168.137.121:5000/\"")
+        buildConfigField("String", "SERVER_URL", "\"http://127.0.0.1:15052/\"")
 
         // Исправлено: buildConfigField использует запятые, а не точку с запятой
         buildConfigField("String", "MAPTILER_API_KEY", "\"${System.getenv("MAPTILER_API_KEY") ?: ""}\"")
@@ -22,9 +27,12 @@ android {
 
     buildFeatures {
         buildConfig = true
-        dataBinding = true
+        viewBinding = true
     }
     buildTypes {
+        getByName("debug") {
+            buildConfigField("String", "SERVER_URL", "\"$trackerUrl\"")
+        }
         getByName("release") { // Исправлено для Kotlin DSL
             isMinifyEnabled = false
             proguardFiles(
@@ -48,7 +56,6 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
-    implementation("org.osmdroid:osmdroid-android:6.1.18")
     implementation("com.squareup.retrofit2:retrofit:2.9.0")
     implementation("com.squareup.retrofit2:converter-gson:2.9.0")
 
@@ -61,9 +68,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:${lifecycle_version}")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:${lifecycle_version}")
 
-    implementation("org.maplibre.gl:android-sdk:10.0.2")
+    implementation("org.maplibre.gl:android-sdk:11.13.5")
 
-    implementation("org.osmdroid:osmdroid-android:6.1.18")
 
     implementation("com.squareup.retrofit2:retrofit:2.9.0")
     implementation("com.squareup.retrofit2:converter-gson:2.9.0")

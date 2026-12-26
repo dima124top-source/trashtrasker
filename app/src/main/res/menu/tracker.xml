@@ -1,0 +1,6 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/tab_pin" android:title="Карта" android:icon="@drawable/nav_pin"/>
+    <item android:id="@+id/tab_bins" android:title="Площадки" android:icon="@drawable/nav_bins"/>
+    <item android:id="@+id/tab_bell" android:title="Уведомления" android:icon="@drawable/nav_bell"/>
+    <item android:id="@+id/tab_user" android:title="Профиль" android:icon="@drawable/nav_user"/>
+</menu>

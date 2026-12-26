@@ -1,35 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com"
-    xmlns:tools="http://schemas.android.com">
+<LinearLayout android:orientation="vertical" android:background="#FFFFFF" xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    tools:context=".MainActivity">
 
-    <RelativeLayout
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+    <RelativeLayout android:id="@+id/map_panel" android:layout_width="match_parent" android:layout_height="match_parent">
+    <org.maplibre.android.maps.MapView
+        android:id="@+id/map_view"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        tools:context=".MainActivity">
+        android:layout_marginBottom="26dp" />
 
-        <org.osmdroid.views.MapView
-            android:id="@+id/map_view"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-        <com.google.android.material.floatingactionbutton.FloatingActionButton
-            android:id="@+id/fab_center_location"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_alignParentBottom="true"
-            android:layout_alignParentEnd="true"
-            android:layout_margin="16dp"
-            android:clickable="true"
-            android:focusable="true"
-            android:src="@android:drawable/ic_menu_mylocation"
-            app:tint="@color/white" />
-        <Button
-            android:id="@+id/btn_google_sign_in"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="Войти через Google"
-            android:visibility="gone"
-            android:layout_centerInParent="true" />
+    <com.example.trashtrasker.SitePins android:id="@+id/pins"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        android:layout_marginBottom="26dp"/>
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentBottom="true"
+        android:background="#E6FFFFFF"
+        android:padding="4dp"
+        android:text="OpenFreeMap · © OpenMapTiles · © OpenStreetMap"
+        android:textColor="#004575"
+        android:textSize="11sp" />
+    <com.google.android.material.floatingactionbutton.FloatingActionButton
+        android:id="@+id/fab_center_location"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentBottom="true"
+        android:layout_alignParentEnd="true"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="48dp"
+        android:clickable="true"
+        android:focusable="true"
+        android:src="@drawable/nav_locate"
+        android:contentDescription="Моё местоположение" app:backgroundTint="#FFFFFF" app:tint="#007450" />
+    <Button
+        android:id="@+id/btn_google_sign_in"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Войти через Google"
+        android:visibility="gone"
+        android:layout_centerInParent="true" />
+    <LinearLayout android:id="@+id/map_controls" android:orientation="vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="14dp"/>
     </RelativeLayout>
-</layout>
+    <LinearLayout android:id="@+id/page" android:orientation="vertical" android:paddingHorizontal="16dp"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        android:background="#FFFFFF" android:visibility="gone" android:clickable="true"/>
+    </FrameLayout>
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/nav" android:background="#FFFFFF" android:layout_width="match_parent"
+        android:layout_height="wrap_content" app:menu="@menu/tracker" app:labelVisibilityMode="labeled"
+        app:itemHorizontalTranslationEnabled="false" app:itemIconTint="@color/nav_tint" app:itemTextColor="@color/nav_tint"/>
+</LinearLayout>
