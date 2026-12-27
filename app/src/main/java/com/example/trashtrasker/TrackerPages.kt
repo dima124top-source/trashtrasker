@@ -119,6 +119,12 @@ internal class TrackerPages(
             }
             line.addView(chip,LinearLayout.LayoutParams(-2,dp(40)).apply { marginEnd=dp(7) })
         }
+        line.addView(text("Обозначения",13,true,green).apply {
+            gravity=Gravity.CENTER
+            background=round(Color.WHITE,22)
+            setPadding(dp(14),0,dp(14),0)
+            setOnClickListener { legend() }
+        },-2,dp(40))
         val scroll = HorizontalScrollView(a).apply {
             isHorizontalScrollBarEnabled=false
             setPadding(dp(2),dp(10),dp(2),dp(10))
@@ -126,6 +132,37 @@ internal class TrackerPages(
         }
         parent.addView(scroll,-1,-2)
     }
+    private fun legend() {
+        val list=column()
+        list.setPadding(dp(20),dp(12),dp(16),0)
+        list.addView(text("Заполненность",16,true))
+        for ((value,range) in listOf(25 to "0–49%",60 to "50–74%",80 to "75–99%",100 to "100%")) {
+            val row=LinearLayout(a).apply { gravity=Gravity.CENTER_VERTICAL }
+            row.addView(View(a).apply { background=round(tone(value),6) },dp(34),dp(12))
+            row.addView(text(range,14,false,ink).apply { setPadding(dp(16),0,0,0) })
+            list.addView(row,-1,dp(30))
+        }
+        list.addView(text("Достоверность и статус",16,true).apply { setPadding(0,dp(16),0,dp(4)) })
+        for ((value,status,title) in listOf(
+            Triple(25,"high","Подтверждено жителями"),
+            Triple(25,"pending","Одна отметка"),
+            Triple(25,"conflict","Отметки расходятся"),
+            Triple(0,"collected","Вывоз подтверждён"),
+            Triple(-1,"stale","Данные устарели"),
+            Triple(-1,"","Заполненность неизвестна"),
+            Triple(-2,"","Площадка отсутствует")
+        )) {
+            val row=LinearLayout(a).apply { gravity=Gravity.CENTER_VERTICAL }
+            row.addView(ImageView(a).apply {
+                setImageBitmap(pin(value,a.resources.displayMetrics.density,status))
+            },dp(44),dp(48))
+            row.addView(text(title,14,false,ink).apply { setPadding(dp(12),0,0,0) })
+            list.addView(row,-1,dp(54))
+        }
+        androidx.appcompat.app.AlertDialog.Builder(a).setTitle("Обозначения на карте")
+            .setView(ScrollView(a).apply { addView(list) }).setPositiveButton("Закрыть",null).show()
+    }
+
     private fun mapControls() {
         b.mapControls.removeAllViews()
         val search = text("Богучаны",18,true).apply {
@@ -221,11 +258,12 @@ internal class TrackerPages(
                     p.strokeWidth=dp(4).toFloat()
                     p.color=0xffe6ede9.toInt()
                     c.drawCircle(r,r,r-p.strokeWidth,p)
-                    p.color=tone(v)
+                    p.color=tone(if (f.hasProperty("confidence") && f.getStringProperty("confidence")=="stale") -1 else v)
                     p.strokeCap=Paint.Cap.ROUND
                     val m=p.strokeWidth
                     c.drawArc(m,m,width-m,height-m,-90f,maxOf(0,v)*3.6f,false,p)
                     p.style=Paint.Style.FILL
+                    if (v in 50..99) p.color=ink
                     p.textAlign=Paint.Align.CENTER
                     p.textSize=dp(if(v<0) 20 else 13).toFloat()
                     p.typeface=Typeface.DEFAULT_BOLD

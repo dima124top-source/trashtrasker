@@ -27,6 +27,11 @@ module.exports = function open(file, server) {
         beforeCount INTEGER, afterCount INTEGER, time INTEGER, score INTEGER
       );
       CREATE INDEX IF NOT EXISTS reports_user ON reports(email,id);
+      CREATE TABLE IF NOT EXISTS site_issues(
+        id INTEGER PRIMARY KEY, email TEXT NOT NULL REFERENCES users(email),
+        site INTEGER NOT NULL, time INTEGER NOT NULL, reason TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS issues_user_time ON site_issues(email,time);
       CREATE TABLE IF NOT EXISTS codes (
         email TEXT PRIMARY KEY REFERENCES users(email), purpose TEXT, hash TEXT, expires INTEGER, tries INTEGER
       );

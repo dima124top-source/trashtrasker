@@ -60,11 +60,11 @@ function createTracker(file, keys, mailer) {
   });
   app.get('/admin/trust',(req,res)=>{
     const {tab='pending',q='',offset='0'}=req.query;
-    if (!['pending','all','flags','events'].includes(tab) || typeof q!=='string' ||
+    if (!['pending','all','flags','events','issues'].includes(tab) || typeof q!=='string' ||
         q.length>254 || typeof offset!=='string' || !/^\d{1,8}$/.test(offset)) return res.sendStatus(400);
-    const source = tab==='flags' ? 'flags' : tab==='events' ? 'trust_events' : 'reports';
+    const source = tab==='issues' ? 'site_issues' : tab==='flags' ? 'flags' : tab==='events' ? 'trust_events' : 'reports';
     const fields = source==='reports' ? 'r.beforeCount,r.afterCount,r.verdict,r.weight' :
-      source==='flags' ? 'r.reason' : 'r.reason,r.delta,r.report';
+      ['flags','site_issues'].includes(source) ? 'r.reason' : 'r.reason,r.delta,r.report';
     const search=q.trim().replace(/^#/,'').replace(/^№/,'').toLowerCase();
     const rows=storage.db.prepare(`SELECT r.id,r.site,r.email,r.time,u.name,u.trust,${fields}
       FROM ${source} r JOIN users u ON r.email=u.email
@@ -141,6 +141,23 @@ function createTracker(file, keys, mailer) {
         before_count<0 || before_count>site.total_capacity)) return res.sendStatus(400);
     points=storage.collect(points,site,Date.now(),'admin',before_count);
     io.emit('points_updated');
+    res.sendStatus(204);
+  });
+
+  app.post('/api/site-issues',(req,res)=>{
+    const user=session(req);
+    if (!user) return res.sendStatus(403);
+    const {id,reason}=req.body??{};
+    if (!Number.isSafeInteger(id) || !['damage','overflow','access','position','capacity','missing'].includes(reason))
+      return res.sendStatus(400);
+    if (!points.some(p=>p.id===id)) return res.sendStatus(404);
+    const now=Date.now();
+    const recent=storage.db.prepare('SELECT site,reason FROM site_issues WHERE email=? AND time>?')
+      .all(user.email,now-3600000);
+    if (recent.some(r=>r.site===id && r.reason===reason)) return res.sendStatus(204);
+    if (recent.length>=6) return res.sendStatus(429);
+    storage.db.prepare('INSERT INTO site_issues(email,site,time,reason) VALUES(?,?,?,?)')
+      .run(user.email,id,now,reason);
     res.sendStatus(204);
   });
 

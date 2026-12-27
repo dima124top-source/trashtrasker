@@ -18,6 +18,8 @@ data class UpdateFuelRequest(
     @SerializedName("previous_unknown") val previousUnknown: Boolean = previousCount == null
 )
 
+data class SiteIssue(val id: Int, val reason: String)
+
 data class SiteRequest(
     val id: Int?, val lat: Double, val lon: Double,
     val total_capacity: Int, val fuel_count: Int?,
@@ -59,6 +61,9 @@ interface MapApiService {
 
     @POST("api/auth/logout")
     suspend fun logout(): Response<Void>
+
+    @POST("api/site-issues")
+    suspend fun reportIssue(@Body issue: SiteIssue): Response<Void>
 
     @POST("save_site")
     suspend fun saveSite(@Body site: SiteRequest): Response<Void>

@@ -4,8 +4,17 @@ const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll
 const pages={home:['Обзор','layout-dashboard'],map:['Карта','map'],dispatch:['Вывоз','truck'],sites:['Площадки','layers'],review:['На проверке','clipboard-check'],trust:['Доверие','shield-check'],residents:['Жители','users'],users:['Администраторы','user-cog'],history:['История','history'],settings:['Настройки','settings']}
 let state,sites=[],page='home',filter='',search='',map,pins,source,osm,addresses,town,picking=false,timer
 let beta=location.search==='?beta'
-const color=n=>n<0?'var(--gray)':n===100?'var(--r)':n>=75?'var(--a)':'var(--g)'
+const color=n=>n<0?'var(--gray)':n===100?'var(--r)':n>=75?'var(--orange)':n>=50?'var(--yellow)':'var(--g)'
 const pct=p=>p.missing?-2:p.id&&p.fuel_count!=null?Math.floor(p.fuel_count*100/p.total_capacity):-1
+const siteStatus=p=>p.missing?'Площадка отсутствует':!p.id?'На проверке':
+  ({high:'Подтверждено жителями',pending:'Одна отметка',conflict:'Отметки расходятся',
+  collected:'Вывоз подтверждён',stale:'Данные устарели'})[p.confidence]||'Заполненность неизвестна'
+const badgeIcon={
+ high:'<path d="m4 12 5 5 11-11"/>',
+ conflict:'<path d="M12 7v6m0 4v.2"/><path d="M12 2 1 21h22Z"/>',
+ collected:'<path d="M2 5h12v12H2zM14 9h4l4 5v3h-8"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="19" r="2"/>',
+ stale:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>'
+}
 const dist=(a,b)=>Math.hypot((a.lat-b.lat)*111300,(a.lon-b.lon)*58400)
 const cache=new Map()
 function address(p){
@@ -62,16 +71,23 @@ function initMap(){
   map.on('click',e=>{if(picking){picking=false;$('#map').style.cursor='';edit(e.latlng.lat,e.latlng.lng)}})
 }
 function showMap(reset){
-  if(!map){initMap();reset=true}
+  if(!map){
+    initMap()
+    reset=true
+    const key=document.createElement('div')
+    key.className='map-key'
+    key.innerHTML='<span>✓ Подтверждено</span><span>◌ Одна отметка</span><span>⚠ Расхождение</span><span>◷ Устарело</span><span>🚛 Вывоз</span><span>? Нет данных</span><span>× Отсутствует</span>'
+    $('#map').after(key)
+  }
   map.invalidateSize()
   if(reset)map.fitBounds([[58.368,97.358],[58.399,97.52]],{padding:[15,15]})
   const paint=()=>{
     pins.clearLayers()
     const taken=[]
     for(const p of sites){
-      const pos=[p.lat,p.lon],v=pct(p),size=v<0?25:38
+      const pos=[p.lat,p.lon],v=pct(p),size=v<0&&!p.id?25:44
       let xy=pos,pt=map.latLngToContainerPoint(pos)
-      if(v>=0){
+      if(p.id){
         const start=pt
         for(let i=0;i<12&&taken.some(t=>pt.distanceTo(t)<44);i++){
           const angle=i*Math.PI/3
@@ -83,11 +99,15 @@ function showMap(reset){
           pins.addLayer(L.polyline([pos,xy],{color:'#31594e',weight:1.6,dashArray:'3 3',interactive:false}))
         }
       }
-      if(v<0&&map.getZoom()<17&&taken.some(t=>pt.distanceTo(t)<size+6))continue
+      if(!p.id&&map.getZoom()<17&&taken.some(t=>pt.distanceTo(t)<size+6))continue
       taken.push(pt)
-      const badge=v<0?'':({collected:'↻',high:'✓',pending:'?',conflict:'!'})[p.confidence]||'–'
-      const html='<div class="mark" style="--c:'+color(p.confidence==='stale'?-1:v)+'"><b>'+(v===-2?'×':v<0?'?':v+'%')+'</b></div>'+(badge?'<strong style="position:absolute;top:-4px;right:-4px;background:white;color:#283749;border-radius:50%;width:18px;text-align:center">'+badge+'</strong>':'')
-      L.marker(xy,{title:address(p),icon:L.divIcon({className:v<0?'unknown':'known',html,iconSize:[size,size],iconAnchor:[size/2,size]})}).addTo(pins).on('click',()=>edit(...xy,p))
+      const status=p.missing?'missing':p.confidence
+      const fill=status==='stale'?-1:v
+      const badge=Object.hasOwn(badgeIcon,status)?`<span class="pin-sign ${status}"><svg viewBox="0 0 24 24">${badgeIcon[status]}</svg></span>`:''
+      const outline=status==='pending'?'pending':status==='high'?'high':''
+      const html=`<div class="mark ${outline}" style="--c:${color(fill)};--text:${fill>=50&&fill<100?'#352408':'white'}"><b>${v===-2?'×':v<0?'?':v+'%'}</b></div>${badge}`
+      const title=[address(p),v>=0?v+'%':'',siteStatus(p)].filter(Boolean).join(' · ')
+      L.marker(xy,{title,alt:title,icon:L.divIcon({className:size===25?'unknown':'known',html,iconSize:[size,size],iconAnchor:[size/2,size]})}).addTo(pins).on('click',()=>edit(...xy,p))
     }
   }
   if(showMap.paint)map.off('zoomend',showMap.paint);showMap.paint=paint;map.on('zoomend',paint);paint()
@@ -140,7 +160,7 @@ function dispatchPanel(active){
 function render(reset=false){
  if(['trust','residents','users'].includes(page)&&state.name!=='admin')page='home'
  const active=sites.filter(p=>p.id&&!p.missing),n=active.length,unknown=sites.filter(p=>!p.id).length
- const red=active.filter(p=>pct(p)===100).length,low=active.filter(p=>pct(p)>=0&&pct(p)<75).length,measured=active.filter(p=>pct(p)>=0).length
+ const red=active.filter(p=>pct(p)===100).length,low=active.filter(p=>pct(p)>=0&&pct(p)<50).length,mid=active.filter(p=>pct(p)>=50&&pct(p)<75).length,measured=active.filter(p=>pct(p)>=0).length
  if(!$('#database')){
    const select=document.createElement('select')
    select.id='database'
@@ -167,8 +187,8 @@ function render(reset=false){
  $('#expand').dataset.page=home?'map':'home'
  if(home){
  $('#stats').innerHTML=[['Всего площадок',sites.length,'layers','g',''],['Проверено',n,'circle-check','g','known'],['На проверке',unknown,'clock','a','review'],['Полные',red,'trash-2','r','full']].map(([title,num,i,c,f])=>'<button data-filter="'+f+'" style="--c:var(--'+c+')">'+icon(i)+'<span>'+title+'<b>'+num+'</b></span></button>').join('')
- const x=100*low/(measured||1),y=100*(measured-red)/(measured||1)
- $('#chart').innerHTML='<h2>Заполненность</h2><div class="ring" style="background:'+(measured?'conic-gradient(var(--g) '+x+'%,var(--a) 0 '+y+'%,var(--r) 0)':'#edf2ef')+'"><div><b>'+measured+'</b>с данными</div></div><div class="legend">'+['До 75%','75–99%','Полные'].map((s,i)=>'<div class="row"><span class="dot" style="--c:var(--'+['g','a','r'][i]+')"></span>'+s+'<b>'+[low,measured-low-red,red][i]+'</b></div>').join('')+'</div>'
+ const x=100*low/(measured||1),z=100*(low+mid)/(measured||1),y=100*(measured-red)/(measured||1)
+ $('#chart').innerHTML='<h2>Заполненность</h2><div class="ring" style="background:'+(measured?'conic-gradient(var(--g) '+x+'%,var(--yellow) 0 '+z+'%,var(--orange) 0 '+y+'%,var(--r) 0)':'#edf2ef')+'"><div><b>'+measured+'</b>с данными</div></div><div class="legend">'+['0–49%','50–74%','75–99%','Полные'].map((s,i)=>'<div class="row"><span class="dot" style="--c:var(--'+['g','yellow','orange','r'][i]+')"></span>'+s+'<b>'+[low,mid,measured-low-mid-red,red][i]+'</b></div>').join('')+'</div>'
  }
  const d=$('#detail')
  if(home||page==='map')showMap(reset)
@@ -238,6 +258,14 @@ function edit(lat,lon,p={}){
  $('#site h2').textContent=p.id?'Площадка № '+p.id:p.osm?'Проверка площадки':'Новая площадка'
  $('#fields').innerHTML='<p>Ориентир · '+esc(address({lat,lon}))+'</p><p>'+lat.toFixed(6)+', '+lon.toFixed(6)+'</p><label>Всего баков<input type="number" name="capacity" min="1" max="2147483647" required value="'+(p.total_capacity||'')+'"></label><label>Полных баков<input name="full" type="number" min="0" placeholder="Неизвестно" value="'+(p.fuel_count??'')+'" '+(p.total_capacity?'readonly':'')+'></label>'+(p.total_capacity?'<p>Заполненность меняется на месте в приложении.</p>':'')+(p.id||p.osm?'<label><input type="checkbox" name="missing" '+(p.missing?'checked':'')+'> Площадка отсутствует</label>':'')
  if(p.id&&!p.missing){
+   const value=pct(p)
+   const panel=document.createElement('div')
+   panel.className='site-summary'
+   const ago=p.updatedAt?new Date(p.updatedAt).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''
+   panel.innerHTML=`<b>${value>=0?p.fuel_count+' из '+p.total_capacity+' · '+value+'%':'Баков: '+p.total_capacity}</b>
+    <div class="site-bar"><i style="width:${Math.max(value,0)}%;background:${color(value)}"></i></div>
+    <strong>${siteStatus(p)}</strong>${p.support?' · Поддержали: '+p.support:''}${ago?' · '+esc(ago):''}`
+   $('#fields').prepend(panel)
    const info=document.createElement('p')
    const last=p.last_collection_at?new Date(p.last_collection_at).toLocaleString('ru-RU'):'нет данных'
    info.textContent='Последний вывоз: '+last+' · Наблюдений: '+(p.report_count??0)
@@ -372,12 +400,14 @@ function trustPanel(root,reset){
  root.innerHTML=`<section class="card"><div class="filters trust-tools">
   <select aria-label="Раздел доверия" id="trust-tab">
    <option value="pending">Без решения</option><option value="all">Все отметки</option>
-   <option value="flags">Подозрительная активность</option><option value="events">Изменения доверия</option>
+   <option value="issues">Проблемы площадок</option><option value="flags">Подозрительная активность</option><option value="events">Изменения доверия</option>
   </select><input type="search" maxlength="254" aria-label="Поиск по отметкам" placeholder="Почта, имя или № площадки" id="trust-search">
  </div><div id="trust-list"></div>
  <div class="filters"><button id="prev">← Назад</button><span id="range"></span><button id="next">Далее →</button></div></section>`
  const list=$('#trust-list'),tab=$('#trust-tab'),query=$('#trust-search')
- const labels={manual:'Корректировка администратором',staff:'Подтверждено сотрудником',false_report:'Ложная отметка',abuse:'Систематический обман',
+ const labels={damage:'Повреждены баки',overflow:'Мусор вокруг площадки',access:'Нет подъезда',
+  position:'Неверное место на карте',capacity:'Неверное количество баков',missing:'Площадка отсутствует',
+  manual:'Корректировка администратором',staff:'Подтверждено сотрудником',false_report:'Ложная отметка',abuse:'Систематический обман',
   verified:'Подтверждение почты',peer:'Совпадение отметок',driver:'Подтверждено водителем до вывоза',rate:'Более 6 отметок в минуту'}
  const amounts={staff:'+5',false_report:'−5',abuse:'−20'}
  let offset=0,seq=0,wait

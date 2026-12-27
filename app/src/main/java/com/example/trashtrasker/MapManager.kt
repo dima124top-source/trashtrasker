@@ -6,6 +6,8 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.Point
 import android.location.Location
 import android.util.Log
+import android.view.View
+import com.example.trashtrasker.api.SiteIssue
 import android.widget.Button
 import android.widget.SeekBar
 import android.widget.TextView
@@ -208,7 +210,7 @@ class MapManager(
         val features = candidates + points.map { point ->
             Feature.fromGeometry(Point.fromLngLat(point.lng, point.lat)).apply {
                 addNumberProperty("site", point.id)
-                if (!point.missing && point.fuelCount != null) addStringProperty("confidence", point.confidence ?: "stale")
+                if (!point.missing) addStringProperty("confidence", point.confidence ?: "stale")
                 addStringProperty("detail", if (point.missing) "Площадка отсутствует"
                     else if (point.fuelCount == null) "${point.statusLabel()} · Баков: ${point.totalCapacity}"
                     else "Полных: ${point.fuelCount} из ${point.totalCapacity} · ${point.statusLabel()}")
@@ -218,6 +220,35 @@ class MapManager(
         pages.update(features)
         redraw()
     }
+    private fun reportProblem(id: Int, button: Button) {
+        val reasons = linkedMapOf("damage" to "Повреждены баки", "overflow" to "Мусор вокруг площадки",
+            "access" to "Нет подъезда", "position" to "Неверное место на карте",
+            "capacity" to "Неверное количество баков", "missing" to "Площадка отсутствует")
+        androidx.appcompat.app.AlertDialog.Builder(activity)
+            .setTitle("Проблема на площадке №$id")
+            .setSingleChoiceItems(reasons.values.toTypedArray(), -1) { dialog,_ ->
+                (dialog as androidx.appcompat.app.AlertDialog).getButton(-1).isEnabled=true
+            }
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton("Отправить") { dialog,_ ->
+                val index=(dialog as androidx.appcompat.app.AlertDialog).listView.checkedItemPosition
+                val reason=reasons.keys.elementAtOrNull(index) ?: return@setPositiveButton
+                button.isEnabled=false
+                activity.lifecycleScope.launch {
+                    try {
+                        val response=RetrofitClient.getApiService(activity).reportIssue(SiteIssue(id,reason))
+                        message(when {
+                            response.isSuccessful -> "Сообщение передано администратору"
+                            response.code()==429 -> "Слишком много сообщений. Попробуйте позже"
+                            else -> "Не удалось отправить сообщение"
+                        })
+                    } catch (_: java.io.IOException) {
+                        message("Нет связи с сервером")
+                    } finally { button.isEnabled=true }
+                }
+            }.show().getButton(-1).isEnabled=false
+    }
+
     private fun showPoint(id: Int) {
         dialog?.dismiss()
         val current = viewModel.pointsState.value.find { it.id == id } ?: return
@@ -246,19 +277,51 @@ class MapManager(
         val minus = view.findViewById<Button>(R.id.minus)
         val plus = view.findViewById<Button>(R.id.plus)
         val save = view.findViewById<Button>(R.id.btn_tank_full)
+        val problem = view.findViewById<Button>(R.id.problem)
+        problem.setOnClickListener { reportProblem(id,problem) }
+        val controls = view.findViewById<View>(R.id.count_controls)
+        val bar = view.findViewById<com.google.android.material.progressindicator.LinearProgressIndicator>(R.id.fill_bar)
+        val summary = view.findViewById<TextView>(R.id.fill_summary)
+        val percentage = view.findViewById<TextView>(R.id.fill_percent)
+        val confidence = view.findViewById<TextView>(R.id.confidence_label)
+        val info = view.findViewById<TextView>(R.id.observation_info)
+        var editing = false
         var original = current.fuelCount
         var cycle = current.cycleId
         var selected = original != null
         var saving = false
         var own = current.ownCount
         fun render(count: Int) {
+            confidence.visibility = if (editing) View.GONE else View.VISIBLE
+            info.visibility = confidence.visibility
+            val pct = if (selected) percent(count,slider.max) else -1
+            summary.text = when {
+                !selected -> "Всего баков: ${slider.max}"
+                editing -> "Ваш выбор: $count из ${slider.max}"
+                else -> "Полных: $count из ${slider.max}"
+            }
+            percentage.text = if (selected) "$pct%" else "—"
+            bar.setIndicatorColor(tone(pct))
+            bar.progress = pct.coerceAtLeast(0)
+            strip.isEnabled = editing
             strip.update(count,slider.max)
-            description.text = if (selected) "$count из ${slider.max}" else "Неизвестно · Баков: ${slider.max}"
-            strip.visibility = if (selected) android.view.View.VISIBLE else android.view.View.INVISIBLE
+            description.text = if (selected) "$count из ${slider.max}" else "—"
+            strip.visibility = if (selected) View.VISIBLE else View.GONE
             minus.isEnabled = count > 0
             plus.isEnabled = count < slider.max
-            save.isEnabled = selected && !saving && count != own
-            save.text = if (saving) "Сохраняем…" else if (!selected) "Выберите количество" else if (original == null) "Сохранить · $count" else if (count == own) "Вы уже отметили" else if (count == original) "Подтвердить · $count" else "Сохранить · $original → $count"
+            save.isEnabled = !editing || (selected && !saving && count != own)
+            if (!editing) {
+                save.text = "Указать заполненность"
+                return
+            }
+            save.text = when {
+                saving -> "Сохраняем…"
+                !selected -> "Выберите количество"
+                original == null -> "Сохранить · $count"
+                count == own -> "Вы уже отметили"
+                count == original -> "Подтвердить · $count"
+                else -> "Сохранить · $original → $count"
+            }
         }
         slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -281,6 +344,12 @@ class MapManager(
         save.apply {
             setOnClickListener {
                 val point = viewModel.pointsState.value.find { it.id == id } ?: return@setOnClickListener
+                if (!editing) {
+                    editing = true
+                    controls.visibility = View.VISIBLE
+                    render(slider.progress)
+                    return@setOnClickListener
+                }
                 val location = freshLocation()
                 if (location == null) {
                     when {
@@ -306,24 +375,37 @@ class MapManager(
         }
         slider.max = 0
         popup.show()
+        fun renderInfo(point: MapPoint) {
+            val age = if (point.updatedAt>0) relativeAge(point.updatedAt) else ""
+            val support = if (point.support>0) "Поддержали: ${point.support} из ${point.reportCount.coerceAtLeast(point.support)}" else ""
+            info.text = listOfNotNull(listOf(support,age).filter { it.isNotBlank() }.joinToString(" · "),
+                    point.freshnessPercent?.takeIf { point.dataSource == "resident" && it > 0 }?.let {
+                        "Вес с учётом времени: $it%"
+                    },
+                    point.lastCollectionAt?.takeIf { point.confidence != "collected" }?.let {
+                        "Последний вывоз: " + relativeAge(it)
+                    }).filter { it.isNotBlank() }.joinToString("\n")
+        }
         val job = activity.lifecycleScope.launch {
             viewModel.pointsState.collect { points ->
                 val point = points.find { it.id == id }
                 if (point != null) {
                     own = point.ownCount
-                    val state = point.statusLabel()
-                    val age = if (point.updatedAt>0) android.text.format.DateUtils.getRelativeTimeSpanString(
-                        point.updatedAt,System.currentTimeMillis(),60000).toString() else ""
-                    val support = if (point.support>0) " · За это число: ${point.support}" else ""
-                    view.findViewById<TextView>(R.id.address).text =
-                        listOfNotNull(pages.address(point.lat,point.lng),state+support,age,
-                            point.freshnessPercent?.takeIf { point.dataSource == "resident" && it > 0 }?.let {
-                                "Вес последней совпавшей отметки: $it%"
-                            },
-                            point.lastCollectionAt?.takeIf { point.confidence != "collected" }?.let {
-                                "Последний вывоз: " + android.text.format.DateUtils.getRelativeTimeSpanString(
-                                    it, System.currentTimeMillis(), 60000)
-                            }).filter { it.isNotBlank() }.joinToString("\n")
+                    val sign = when (point.confidence) {
+                        "high" -> "✓  "
+                        "conflict" -> "⚠  "
+                        "stale" -> "◷  "
+                        "collected" -> "🚛  "
+                        else -> ""
+                    }
+                    confidence.text = sign + point.statusLabel()
+                    confidence.setTextColor(when(point.confidence) {
+                        "high","collected" -> 0xff007450.toInt()
+                        "pending" -> 0xff885500.toInt()
+                        "conflict" -> 0xffb42318.toInt()
+                        else -> 0xff54605d.toInt()
+                    })
+                    renderInfo(point)
                     render(slider.progress)
                 }
                 if (point == null || point.missing) popup.dismiss()
@@ -342,11 +424,13 @@ class MapManager(
         }
         val distanceJob = activity.lifecycleScope.launch {
             while (popup.isShowing) {
+                viewModel.pointsState.value.find { it.id==id }?.let { renderInfo(it) }
                 val loc = freshLocation()
                 radius.text = if (loc == null) locationHint() else {
                     val distance = FloatArray(1)
                     Location.distanceBetween(loc.latitude,loc.longitude,current.lat,current.lng,distance)
-                    if (distance[0] <= 100f) "Вы в радиусе 100 м"
+                    if (distance[0] <= 100f) "До площадки ${distance[0].toInt()} м · Вы рядом"
+                    else if (distance[0] >= 1000f) "До площадки ${(distance[0]/1000).toInt()} км · Нужен радиус 100 м"
                     else "До площадки ${distance[0].toInt()} м · Нужен радиус 100 м"
                 }
                 kotlinx.coroutines.delay(2000)

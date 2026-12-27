@@ -68,6 +68,7 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   assert.equal((await call('trust')).status,403)
   assert.equal((await call('trust',{id:1,decision:'staff'})).status,403)
   assert.equal((await call('collection',{id:1,revision:1})).status,403)
+  assert.equal((await call('trust?tab=issues')).status,403)
   assert.equal((await call('aging')).status,403)
   assert.equal((await call('aging',{steps:defaults})).status,403)
   assert.equal((await call('account',{name:'another',key:otherPassword})).status,403)
@@ -86,6 +87,14 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   assert.equal((await fetch(base+'/admin/trust/dispatch',{headers})).status,403)
   assert.equal((await fetch(base+'/admin/trust',{headers,method:'POST',body:JSON.stringify({id:1,decision:'staff'})})).status,403)
   assert.equal((await fetch(base+'/update_fuel',{headers,method:'POST',body:JSON.stringify({id:1,user_lat:58,user_lon:97,fuel_count:1})})).status,204)
+  const issue=async(id,reason)=>(await fetch(base+'/api/site-issues',{headers,method:'POST',
+    body:JSON.stringify({id,reason})})).status
+  assert.equal(await issue(1,'bad'),400)
+  assert.equal(await issue(88,'access'),404)
+  assert.equal(await issue(1,'damage'),204)
+  assert.equal(await issue(1,'damage'),204)
+  const issues=await (await call('trust?tab=issues')).json()
+  assert.deepEqual(issues.rows.map(r=>[r.site,r.reason,r.trust]),[[1,'damage',30]])
   const record=(await (await call('trust?tab=pending&q=example')).json()).rows[0]
   assert.equal(record.trust,30)
   assert.equal((await call('trust',{id:record.id,decision:'extra'})).status,400)
