@@ -210,7 +210,7 @@ class MapManager(
                 addNumberProperty("site", point.id)
                 if (!point.missing && point.fuelCount != null) addStringProperty("confidence", point.confidence ?: "stale")
                 addStringProperty("detail", if (point.missing) "Площадка отсутствует"
-                    else if (point.fuelCount == null) "Заполненность неизвестна · Баков: ${point.totalCapacity}"
+                    else if (point.fuelCount == null) "${point.statusLabel()} · Баков: ${point.totalCapacity}"
                     else "Полных: ${point.fuelCount} из ${point.totalCapacity} · ${point.statusLabel()}")
                 addStringProperty("icon", "bin-${if (point.missing) -2 else point.fuelCount?.let { percent(it, point.totalCapacity) } ?: -1}")
             }
@@ -317,6 +317,9 @@ class MapManager(
                     val support = if (point.support>0) " · За это число: ${point.support}" else ""
                     view.findViewById<TextView>(R.id.address).text =
                         listOfNotNull(pages.address(point.lat,point.lng),state+support,age,
+                            point.freshnessPercent?.takeIf { point.dataSource == "resident" && it > 0 }?.let {
+                                "Вес последней совпавшей отметки: $it%"
+                            },
                             point.lastCollectionAt?.takeIf { point.confidence != "collected" }?.let {
                                 "Последний вывоз: " + android.text.format.DateUtils.getRelativeTimeSpanString(
                                     it, System.currentTimeMillis(), 60000)

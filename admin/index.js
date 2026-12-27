@@ -37,7 +37,7 @@ let {points=[],history=[]} = read('state.json',{})
 let online = false
 let last = null
 let running
-function siteSnapshot({confidence,support,updatedAt,validUntil,report_count,last_report_at,...site}){
+function siteSnapshot({confidence,support,updatedAt,validUntil,freshnessPercent,report_count,last_report_at,...site}){
   return JSON.stringify(site)
 }
 async function sync(){
@@ -121,8 +121,9 @@ app.use('/api/beta',(req,res,next)=>{
     db.exec('PRAGMA query_only=ON; BEGIN')
     if(req.path==='/state'){
       const trust=require('../server/trust')
+      const steps=trust.aging(db), now=Date.now()
       const points=JSON.parse(db.prepare('SELECT points FROM tracker WHERE id=1').get().points)
-        .map(p=>trust.inspect(db,p))
+        .map(p=>trust.inspect(db,p,now,undefined,steps))
       const byId=new Map(points.map(p=>[p.id,p]))
       const history=db.prepare('SELECT site,time,afterCount FROM reports ORDER BY id DESC LIMIT 1000').all()
         .filter(r=>byId.has(r.site)).map(r=>({...byId.get(r.site),full_count:r.afterCount,fuel_count:r.afterCount,time:r.time,action:'Отметка жителя'}))
@@ -158,7 +159,7 @@ app.post('/api/account',(req,res)=>{
   for(const [token,s] of sessions)if(s.name===name&&token!==req.token)sessions.delete(token)
   res.sendStatus(204)
 })
-app.all(['/api/trust','/api/residents','/api/collection'],async(req,res)=>{
+app.all(['/api/trust','/api/residents','/api/collection','/api/aging'],async(req,res)=>{
   if(req.user!=='admin' || !['GET','POST'].includes(req.method))return res.sendStatus(403)
   const post=req.method==='POST'
   try{

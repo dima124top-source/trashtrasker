@@ -1,11 +1,35 @@
 const DAY = 86400000;
-const WINDOW = 1800000;
+const MINUTE = 60000;
+// Exclusive upper age in minutes, then percent of the original vote weight.
+const DEFAULT_AGING = [[30,100],[60,90],[120,75],[240,50],[360,30],[720,10]];
+
+function validAging(steps) {
+  return Array.isArray(steps) && steps.length===DEFAULT_AGING.length &&
+    steps.every((step,i)=>Array.isArray(step) && step.length===2 &&
+      Number.isSafeInteger(step[0]) && step[0]>(i?steps[i-1][0]:0) && step[0]<=10080 &&
+      Number.isInteger(step[1]) && step[1]>0 && step[1]<=(i?steps[i-1][1]:100));
+}
+
+function aging(db) {
+  // Read-only beta snapshots may predate the settings table.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get())
+    return DEFAULT_AGING;
+  const row=db.prepare("SELECT value FROM settings WHERE name='aging'").get();
+  return row ? JSON.parse(row.value) : DEFAULT_AGING;
+}
+
+function freshness(steps,age) {
+  if (age<0) return 0;
+  return steps.find(([minutes])=>age<minutes*MINUTE)?.[1]??0;
+}
+
 function weight(score) {
   return [2,5,10,15,20][Math.min(4,Math.floor(score/20))];
 }
 
 function migrate(db) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS trust_events(
       id INTEGER PRIMARY KEY, email TEXT REFERENCES users(email), time INTEGER,
       reason TEXT, delta INTEGER, report INTEGER REFERENCES reports(id), peer TEXT, site INTEGER
@@ -38,9 +62,13 @@ function adjust(db,email,reason,amount,report=null,peer=null,now=Date.now()) {
     .run(email,now,reason,delta,report?.id??null,peer,report?.site??null);
 }
 
-function votes(db,site,now) {
-  return db.prepare(`SELECT * FROM reports WHERE site=? AND active=1 AND time>? AND time<=?
-    ORDER BY afterCount,id`).all(site,now-WINDOW,now);
+function votes(db,site,now,steps=aging(db)) {
+  const lifetime=steps.at(-1)[0]*MINUTE;
+  const rows=db.prepare(`SELECT * FROM reports WHERE site=? AND active=1 AND time>? AND time<=?
+    ORDER BY afterCount,id`).all(site,now-lifetime,now);
+  // Integer percentages keep exact ties exact. Never overwrite the stored base weight.
+  for (const row of rows) row.weight *= freshness(steps,now-row.time);
+  return rows;
 }
 
 function consensus(rows,previous) {
@@ -60,8 +88,10 @@ function consensus(rows,previous) {
     confidence:matches.length>=2 && matches.length*2>rows.length && majority ? 'high' : rows.length>1 ? 'conflict' : 'pending'};
 }
 
-function inspect(db,point,now=Date.now(),email) {
-  const rows = votes(db,point.id,now);
+function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
+  const rows = votes(db,point.id,now,steps);
+  const lifetime = steps.at(-1)[0]*MINUTE;
+  const repeatAfter = steps[0][0]*MINUTE;
   const state = {...point,cycle_id:point.cycle_id??0,last_collection_at:point.last_collection_at??null,
     last_report_at:null,report_count:rows.length,support:0,validUntil:0,updatedAt:0};
   function result(count,source,confidence,fields={}) {
@@ -70,25 +100,34 @@ function inspect(db,point,now=Date.now(),email) {
   if (!rows.length) {
     const last = db.prepare(`SELECT afterCount,time FROM reports WHERE site=? AND active=1
       AND time<=? ORDER BY time DESC,id DESC LIMIT 1`).get(point.id,now);
-    if (last) return result(last.afterCount,'resident','stale',{last_report_at:last.time,updatedAt:last.time});
-    if (point.collection_valid && state.last_collection_at!=null && ['resident','collection'].includes(point.data_source))
-      return result(0,'collection','collected',{updatedAt:state.last_collection_at});
+    if (last) return result(null,'resident','stale',{
+      last_report_at:last.time,updatedAt:last.time,freshnessPercent:0
+    });
+    if (point.collection_valid && state.last_collection_at!=null && ['resident','collection'].includes(point.data_source)) {
+      const time=state.last_collection_at;
+      const percent=freshness(steps,now-time);
+      return result(percent?0:null,'collection',percent?'collected':'stale',{
+        updatedAt:time,validUntil:time+lifetime,freshnessPercent:percent
+      });
+    }
     if (point.fuel_count!=null && point.data_source!=='resident')
       return result(point.fuel_count,point.data_source??'legacy','stale');
     return result(null,'unknown','unknown');
   }
   const vote = consensus(rows,point.fuel_count);
   const matching = rows.filter(r=>r.afterCount===vote.fuel_count);
+  const updatedAt=Math.max(...matching.map(r=>r.time));
+  const lastReport=Math.max(...rows.map(r=>r.time));
   return result(vote.fuel_count,'resident',vote.confidence,{
-    support:vote.support,last_report_at:Math.max(...rows.map(r=>r.time)),
-    updatedAt:Math.max(...matching.map(r=>r.time)),
-    validUntil:Math.min(...rows.map(r=>r.time))+WINDOW,
-    ownCount:rows.find(r=>r.email===email)?.afterCount});
+    support:vote.support,last_report_at:lastReport,updatedAt,
+    freshnessPercent:freshness(steps,now-updatedAt),
+    validUntil:updatedAt+lifetime,
+    ownCount:rows.find(r=>r.email===email && r.time>now-repeatAfter)?.afterCount});
 }
 
 function check(db,email,site,count,now=Date.now()) {
   const latest = db.prepare('SELECT * FROM reports WHERE email=? AND site=? AND active=1').get(email,site);
-  if (latest && latest.afterCount===count && latest.time>now-WINDOW) return 204;
+  if (latest && latest.afterCount===count && latest.time>now-aging(db)[0][0]*MINUTE) return 204;
   const recent = db.prepare('SELECT count(*) n FROM reports WHERE email=? AND time>?').get(email,now-60000);
   if (recent.n<6) return 0;
   db.prepare(`INSERT INTO flags(email,site,time,reason) SELECT ?,?,?,'rate'
@@ -149,4 +188,4 @@ function review(db,id,reason,actor='CLI') {
   require('./residents').audit(db,actor,row.email,reason,reason,before,Math.max(0,Math.min(100,before+amount)),id);
 }
 
-module.exports = {migrate,adjust,inspect,check,record,review,consensus,weight};
+module.exports = {aging,validAging,freshness,migrate,adjust,inspect,check,record,review,consensus,weight};

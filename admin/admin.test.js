@@ -50,6 +50,14 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   assert.equal((await call(residents,{})).status,403)
   assert.equal((await (await call('residents')).json()).users.length,0)
   assert.equal((await call('trust')).status,200)
+  const defaults=(await (await call('aging')).json()).steps
+  assert.deepEqual(defaults,[[30,100],[60,90],[120,75],[240,50],[360,30],[720,10]])
+  const custom=[[10,100],[20,85],[30,75],[60,50],[90,25],[120,5]]
+  assert.equal((await call('aging',{steps:custom})).status,204)
+  for(const steps of [null,[],[[0,100],...custom.slice(1)],[[21,90],...custom.slice(1)],
+      [[10,80],...custom.slice(1)],[[10,101],...custom.slice(1)],[[10.5,100],...custom.slice(1)]])
+    assert.equal((await call('aging',{steps})).status,400)
+  assert.deepEqual((await (await call('aging')).json()).steps,custom)
   const login=await call('login',{name:'operator',key:otherPassword})
   cookie=login.headers.get('set-cookie').split(';')[0]
   const otherCookie=cookie
@@ -60,6 +68,8 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   assert.equal((await call('trust')).status,403)
   assert.equal((await call('trust',{id:1,decision:'staff'})).status,403)
   assert.equal((await call('collection',{id:1,revision:1})).status,403)
+  assert.equal((await call('aging')).status,403)
+  assert.equal((await call('aging',{steps:defaults})).status,403)
   assert.equal((await call('account',{name:'another',key:otherPassword})).status,403)
   cookie=adminCookie
   assert.equal((await call('account',{name:'operator',remove:true})).status,204)
@@ -128,6 +138,10 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   const current=(await (await call('state?refresh=1')).json()).points[0]
   assert.equal(current.confidence,'pending')
   assert.equal(current.support,1)
+  assert.equal(current.validUntil-current.updatedAt,120*60000)
+  assert.equal((await call('aging',{steps:defaults})).status,204)
+  const recalculated=(await (await call('state')).json()).points[0]
+  assert.equal(recalculated.validUntil-current.updatedAt,720*60000)
   assert.ok(current.updatedAt>0)
   assert.equal(current.fuel_count,1)
   assert.equal((await call('collection',{id:current.id,revision:current.revision})).status,204)

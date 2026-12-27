@@ -96,7 +96,7 @@ function table(list,hist=false){
   if(!list.length)return '<p class="pad">Нет записей</p>'
   return '<div class="table"><table><thead><tr><th>Площадка</th><th>Ориентир</th><th>Полных баков</th><th>Заполненность</th><th>'+(hist?'Событие · время':'')+'</th></tr></thead><tbody>'+list.map(p=>{
     const v=pct(p)
-    return '<tr '+(hist?'':'data-i="'+sites.indexOf(p)+'" tabindex="0"')+'><td>'+(p.id?'№ '+p.id:'OSM')+'</td><td>'+esc(address(p))+'</td><td>'+(v<0?'—':p.fuel_count+' из '+p.total_capacity)+'</td><td>'+(v<0?v===-2?'Отсутствует':p.id?'Нет данных':'На проверке':'<span class="bar"><i style="--c:'+color(v)+';width:'+v+'%"></i></span>'+v+'%')+'</td><td>'+(hist?esc(p.action)+' · '+new Date(p.time).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):beta?'Просмотр':'Изменить ›')+'</td></tr>'
+    return '<tr '+(hist?'':'data-i="'+sites.indexOf(p)+'" tabindex="0"')+'><td>'+(p.id?'№ '+p.id:'OSM')+'</td><td>'+esc(address(p))+'</td><td>'+(v<0?'—':p.fuel_count+' из '+p.total_capacity)+'</td><td>'+(v<0?v===-2?'Отсутствует':p.confidence==='stale'?'Данные устарели':p.id?'Нет данных':'На проверке':'<span class="bar"><i style="--c:'+color(v)+';width:'+v+'%"></i></span>'+v+'%')+'</td><td>'+(hist?esc(p.action)+' · '+new Date(p.time).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):beta?'Просмотр':'Изменить ›')+'</td></tr>'
   }).join('')+'</tbody></table></div>'
 }
 function rows(){
@@ -124,7 +124,7 @@ function dispatchPanel(active){
    const detail=p.confidence==='high'?'Совпавших отметок: '+p.support:
      p.updatedAt?status[p.confidence]:p.data_source==='legacy'?'Старые данные':p.data_source==='manual'?'Внесено вручную':'Нет отметок'
    return `<tr><td>№ ${p.id}</td><td>${esc(address(p))}</td><td>${p.fuel_count??'—'} из ${p.total_capacity}</td>
-     <td>${time}</td><td>${esc(detail)}</td></tr>`
+     <td>${time}</td><td>${esc(detail)}${p.data_source==='resident'&&p.freshnessPercent>0?' · Вес последней совпавшей отметки: '+p.freshnessPercent+'%':''}</td></tr>`
  }
  const sections=groups.map(({title,points},index)=>{
    if(!points.length)return ''
@@ -188,9 +188,42 @@ function render(reset=false){
  else if(reset||!$('#account'))account()
  lucide.createIcons()
 }
+async function agingSettings(){
+ const section=document.createElement('section')
+ section.className='card pad settings'
+ section.innerHTML='<h2>Устаревание данных</h2><p>Загрузка…</p>'
+ $('#detail').append(section)
+ try{
+   const {steps}=await api('aging')
+   section.innerHTML=`<h2>Устаревание данных</h2>
+     <p>Укажите возраст отметки в минутах от момента отправки и долю исходного веса. После последней границы отметка останется только в истории.</p>
+     <form><div class="aging-grid"><b>До, минут</b><b>Вес, %</b>`+
+     steps.map(([minutes,weight],i)=>`
+       <input aria-label="Граница ${i+1}, минут" type="number" required min="1" max="10080" value="${Number(minutes)}">
+       <input aria-label="Вес ${i+1}, процентов" type="number" required min="1" max="100" value="${Number(weight)}">`).join('')+
+     `</div><p>После первого интервала житель может повторить ту же отметку. Изменения применяются и к уже полученным данным.</p>
+      <button class="primary">Сохранить интервалы</button></form>`
+   section.querySelector('form').onsubmit=async e=>{
+     e.preventDefault()
+     const inputs=section.querySelectorAll('input')
+     const next=steps.map((_,i)=>[inputs[2*i].valueAsNumber,inputs[2*i+1].valueAsNumber])
+     if(next.some(([m,w],i)=>i&&(m<=next[i-1][0]||w>next[i-1][1])))
+       return toast('Границы должны расти, а вес не должен увеличиваться')
+     const button=section.querySelector('button')
+     button.disabled=true
+     try{
+       await api('aging',{steps:next})
+       toast('Интервалы сохранены')
+       await refresh()
+     }catch(err){toast(err.message)}
+     finally{button.disabled=false}
+   }
+ }catch(err){section.querySelector('p').textContent=err.message}
+}
 function account(){
  const manage=page==='users'
  $('#detail').innerHTML='<section class="card pad settings"><h2>'+(manage?'Администраторы сайта':'Смена пароля')+'</h2>'+(manage?'<p>Управление аккаунтами доступно только admin. Остальные могут редактировать площадки.</p>'+state.users.map(u=>'<div class="row">'+esc(u)+(u!==state.name&&u!=='admin'?'<button data-remove="'+esc(u)+'">Отозвать доступ</button>':'')+'</div>').join(''):'<p>Текущий логин — '+esc(state.name)+'</p>')+'<form id="account">'+(manage?'<label>Новый логин<input name="name" required minlength="3" maxlength="32"></label>':'')+'<label>Новый пароль<input required name="key" type="password" autocomplete="new-password" minlength="12" placeholder="Не менее 12 символов"></label><button class="primary">'+(manage?'Добавить администратора':'Изменить пароль')+'</button></form></section>'
+ if(!manage&&!beta&&state.name==='admin')agingSettings()
  $('#account').onsubmit=async e=>{
   e.preventDefault()
   const data=Object.fromEntries(new FormData(e.target))

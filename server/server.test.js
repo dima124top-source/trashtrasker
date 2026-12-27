@@ -255,11 +255,11 @@ test('trust persistence, anti-spam, expiry and operator decisions',t=>{
   trust.record(db,'c',point,1,now+1000);
   const disputed=trust.inspect(db,point,now+1000);
   assert.equal(disputed.updatedAt,now);
-  assert.equal(disputed.validUntil,now+1800000);
-  assert.equal(trust.inspect(db,point,now+1800000).confidence,'pending');
+  assert.equal(disputed.validUntil,now+43200000);
+  assert.equal(trust.inspect(db,point,now+1800000).confidence,'high');
   assert.equal(score('c'),30);
   assert.equal(trust.inspect(db,point,now+1000).support,2);
-  assert.equal(trust.inspect(db,point,now+1801000).confidence,'stale');
+  assert.equal(trust.inspect(db,point,now+43201000).confidence,'stale');
   vote('a',3,2);vote('b',3,2);
   assert.equal(score('a'),32);
   for(const [i,user] of ['c','d','e','f','g'].entries()){
@@ -426,4 +426,55 @@ test('v5 migration clears rejected aggregates and preserves valid observations a
   assert.deepEqual(states.map(p=>[p.full_count,p.data_source]),[[null,'unknown'],[4,'resident'],[2,'legacy']]);
   assert.equal(migrated.prepare('SELECT count(*) n FROM reports').get().n,2);
   assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,6);
+});
+
+test('aging boundaries, weighted median, renewal, expiry and persistent history',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-aging-'));
+  const file=join(dir,'points.json');
+  const server=new (require('node:events').EventEmitter)();
+  t.after(()=>{server.emit('close');fs.unlinkSync(file+'.sqlite');fs.rmdirSync(dir)});
+  const open=require('./database');
+  const {db}=open(file,server);
+  const trust=require('./trust');
+  const site={id:1,fuel_count:null};
+  const now=Date.now(),minute=60000;
+  db.exec(`INSERT INTO users(email,salt,hash,sessions,trust) VALUES
+    ('old','s','h','[]',80),('new','s','h','[]',30)`);
+  trust.record(db,'old',site,3,now);
+  const at=(age)=>trust.inspect(db,site,now+age,'old');
+  for(const [start,end,percent] of [[0,30,100],[30,60,90],[60,120,75],
+      [120,240,50],[240,360,30],[360,720,10]]){
+    for(const age of [start*minute,end*minute-1]){
+      const p=at(age);
+      assert.equal(p.freshnessPercent,percent);
+      assert.equal(p.full_count,3);
+      assert.equal(p.ownCount,age<30*minute?3:undefined);
+    }
+  }
+  assert.equal(trust.check(db,'old',1,3,now+30*minute-1),204);
+  assert.equal(trust.check(db,'old',1,3,now+30*minute),0);
+  const expired=at(720*minute);
+  assert.deepEqual([expired.confidence,expired.full_count,expired.report_count,expired.freshnessPercent],
+    ['stale',null,0,0]);
+  const collection={id:2,fuel_count:0,collection_valid:true,last_collection_at:now,data_source:'collection'};
+  assert.equal(trust.inspect(db,collection,now+720*minute-1).full_count,0);
+  assert.equal(trust.inspect(db,collection,now+720*minute).full_count,null);
+  // Base weights 20 and 5. At 6h the older vote has weight 2 versus 4.5.
+  trust.record(db,'new',site,5,now+330*minute);
+  assert.equal(at(360*minute-1).full_count,3);
+  assert.equal(at(360*minute).full_count,5);
+  assert.equal(at(720*minute).report_count,1);
+  assert.equal(at(1050*minute).full_count,null);
+  trust.record(db,'old',site,3,now+361*minute);
+  assert.equal(at(361*minute).report_count,2);
+  assert.equal(at(361*minute).full_count,3);
+  assert.equal(db.prepare('SELECT count(*) n FROM reports').get().n,3);
+  assert.equal(db.prepare('SELECT weight FROM reports WHERE id=1').get().weight,20);
+  const custom=[[1,100],[2,80],[3,70],[4,50],[5,20],[6,5]];
+  db.prepare("INSERT INTO settings(name,value) VALUES('aging',?)").run(JSON.stringify(custom));
+  server.emit('close');
+  const reopened=open(file,server).db;
+  assert.deepEqual(trust.aging(reopened),custom);
+  assert.equal(trust.inspect(reopened,site,now+367*minute).confidence,'stale');
+  assert.equal(reopened.prepare('SELECT count(*) n FROM reports').get().n,3);
 });

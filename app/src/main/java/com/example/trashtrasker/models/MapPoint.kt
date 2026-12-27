@@ -16,10 +16,18 @@ data class MapPoint(
     val revision: Int = 0,
     val confidence: String? = null,
     val support: Int = 0,
+    val freshnessPercent: Int? = null,
     val validUntil: Long = 0,
     val updatedAt: Long = 0,
     val ownCount: Int? = null
-)
+) {
+    fun offlineAt(now: Long): MapPoint {
+        // The server alone knows the current schedule and the ages of other votes.
+        if (validUntil !in 1L..now) return copy(freshnessPercent = null)
+        return copy(fuelCount = null, confidence = "stale", support = 0,
+            ownCount = null, reportCount = 0, freshnessPercent = 0)
+    }
+}
 
 
 data class Geometry(

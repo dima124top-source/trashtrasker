@@ -104,14 +104,23 @@ function createTracker(file, keys, mailer) {
   }
   app.get('/health', (_, res) => res.json({ status: 'ok' }));
   function current(p) { return trust.inspect(storage.db,p); }
+  app.get('/admin/trust/aging',(_,res)=>res.json({steps:trust.aging(storage.db)}));
+  app.post('/admin/trust/aging',(req,res)=>{
+    const steps=req.body?.steps;
+    if (!trust.validAging(steps)) return res.sendStatus(400);
+    storage.db.prepare("INSERT OR REPLACE INTO settings(name,value) VALUES('aging',?)")
+      .run(JSON.stringify(steps));
+    io.emit('points_updated');
+    res.sendStatus(204);
+  });
   app.get('/admin/trust/dispatch', (req,res)=>{
-    const now=Date.now();
-    res.json(points.map(p=>trust.inspect(storage.db,p,now)));
+    const now=Date.now(), steps=trust.aging(storage.db);
+    res.json(points.map(p=>trust.inspect(storage.db,p,now,undefined,steps)));
   });
   app.get('/get_points', (req,res) => {
     const mobile = session(req);
-    const now = Date.now();
-    res.json(points.map(p=>trust.inspect(storage.db,p,now,mobile?.email)));
+    const now = Date.now(), steps=trust.aging(storage.db);
+    res.json(points.map(p=>trust.inspect(storage.db,p,now,mobile?.email,steps)));
   });
   if (!snapshot) storage.commit(points);
   function commit(next, res, point, count, resetSite) {

@@ -22,4 +22,14 @@ class SiteStateTest {
         assertEquals(2, body["cycle_id"].asInt)
         assertEquals(0, body["fuel_count"].asInt)
     }
+
+    @Test fun offlineUsesServerExpiryInsteadOfThirtyMinutes() {
+        val site = point("""{"full_count":4,"confidence":"pending","updatedAt":1000,"freshnessPercent":100,"validUntil":43201000}""")
+        assertEquals(4, site.offlineAt(1801000).fuelCount)
+        assertNull(site.offlineAt(1801000).freshnessPercent)
+        assertEquals(4, site.offlineAt(43200999).fuelCount)
+        val expired = site.offlineAt(43201000)
+        assertNull(expired.fuelCount)
+        assertEquals("stale", expired.confidence)
+    }
 }

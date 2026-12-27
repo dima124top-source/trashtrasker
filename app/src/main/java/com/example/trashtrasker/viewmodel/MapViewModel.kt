@@ -32,11 +32,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 if (request != generation || e is kotlinx.coroutines.CancellationException) return@launch
                 val now = System.currentTimeMillis()
-                _pointsState.value = pointsState.value.map {
-                    if (it.validUntil in 1L..now || it.updatedAt in 1L..(now - 1_800_000L))
-                        it.copy(confidence = "stale", support = 0, ownCount = null)
-                    else it
-                }
+                _pointsState.value = pointsState.value.map { it.offlineAt(now) }
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         getApplication(),
