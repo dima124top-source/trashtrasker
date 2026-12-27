@@ -2,3 +2,7 @@
 
 /points.json
 /points.json.tmp
+*.accounts
+*.accounts.tmp
+
+*.sqlite*

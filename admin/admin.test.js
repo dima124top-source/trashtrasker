@@ -10,13 +10,22 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   const key=require('node:crypto').randomBytes(32).toString('hex')
   fs.writeFileSync(path.join(dir,'admin.key'),key)
   const rig=createTracker(path.join(dir,'points.json'),[key])
+  const betaFile=path.join(dir,'beta.json')
+  fs.writeFileSync(betaFile,JSON.stringify([{id:12,lat:58,lon:97,total_capacity:3,fuel_count:1}]))
+  const beta=createTracker(betaFile,[key])
+  beta.listen(0,'127.0.0.1')
+  await once(beta,'listening')
+  const signup=await fetch('http://127.0.0.1:'+beta.address().port+'/api/auth/register',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'tester@example.org',password:key})})
+  assert.equal(signup.status,200)
+  await new Promise(resolve=>beta.close(resolve))
   rig.listen(0,'127.0.0.1')
   await once(rig,'listening')
   const origin='http://127.0.0.1:15178'
-  const child=spawn(process.execPath,[path.join(__dirname,'index.js')],{windowsHide:true,env:{...process.env,TRACKER_SECRETS:dir,PORT:'15178',ADMIN_DIR:dir,TRACKER_URL:'http://127.0.0.1:'+rig.address().port}})
+  const child=spawn(process.execPath,[path.join(__dirname,'index.js')],{windowsHide:true,env:{...process.env,BETA_DB:betaFile+'.sqlite',TRACKER_SECRETS:dir,PORT:'15178',ADMIN_DIR:dir,TRACKER_URL:'http://127.0.0.1:'+rig.address().port}})
   t.after(async()=>{
     if(child.exitCode===null){child.kill(); await once(child,'exit')}
-    rig.close()
+    await new Promise(resolve=>rig.close(resolve))
     for(const f of fs.readdirSync(dir))fs.unlinkSync(path.join(dir,f))
     fs.rmdirSync(dir)
   })
@@ -33,9 +42,23 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   const otherPassword=require('node:crypto').randomBytes(24).toString('hex')
   assert.equal((await call('account',{name:'operator',key:otherPassword})).status,204)
   const adminCookie=cookie
+  assert.equal((await (await call('beta/state')).json()).points[0].id,12)
+  const residents='beta/admin/trust/residents'
+  const people=await (await call(residents)).json()
+  assert.equal(people.users[0].email,'tester@example.org')
+  assert.equal((await call(residents+'?uid='+people.users[0].uid)).status,200)
+  assert.equal((await call(residents,{})).status,403)
+  assert.equal((await (await call('residents')).json()).users.length,0)
+  assert.equal((await call('trust')).status,200)
   const login=await call('login',{name:'operator',key:otherPassword})
   cookie=login.headers.get('set-cookie').split(';')[0]
   const otherCookie=cookie
+  assert.equal((await call('beta/state')).status,403)
+  assert.equal((await call(residents)).status,403)
+  assert.equal((await call('residents')).status,403)
+  assert.equal((await call('residents',{action:'block'})).status,403)
+  assert.equal((await call('trust')).status,403)
+  assert.equal((await call('trust',{id:1,decision:'staff'})).status,403)
   assert.equal((await call('account',{name:'another',key:otherPassword})).status,403)
   cookie=adminCookie
   assert.equal((await call('account',{name:'operator',remove:true})).status,204)
@@ -44,7 +67,67 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   cookie=adminCookie
   const point={lat:58,lon:97,total_capacity:5,fuel_count:1,missing:false}
   assert.equal((await call('site',point)).status,204)
-  const current=(await (await call('state')).json()).points[0]
+  const base='http://127.0.0.1:'+rig.address().port
+  const register=await fetch(base+'/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({email:'example@example.org',password:'example-test-pass'})})
+  const headers={Authorization:'Bearer '+(await register.json()).token,'Content-Type':'application/json'}
+  assert.equal((await fetch(base+'/admin/trust',{headers})).status,403)
+  assert.equal((await fetch(base+'/admin/trust/dispatch',{headers})).status,403)
+  assert.equal((await fetch(base+'/admin/trust',{headers,method:'POST',body:JSON.stringify({id:1,decision:'staff'})})).status,403)
+  assert.equal((await fetch(base+'/update_fuel',{headers,method:'POST',body:JSON.stringify({id:1,user_lat:58,user_lon:97,fuel_count:1})})).status,204)
+  const record=(await (await call('trust?tab=pending&q=example')).json()).rows[0]
+  assert.equal(record.trust,30)
+  assert.equal((await call('trust',{id:record.id,decision:'extra'})).status,400)
+  assert.equal((await call('trust',{id:record.id,decision:'staff'})).status,204)
+  assert.equal((await call('trust',{id:record.id,decision:'abuse'})).status,409)
+  assert.equal((await (await call('trust')).json()).rows.length,0)
+  assert.equal((await (await call('trust?tab=all')).json()).rows[0].trust,35)
+  assert.equal((await (await call('trust?tab=events')).json()).rows[0].delta,5)
+  assert.equal((await (await call('trust?tab=flags')).json()).rows.length,0)
+  await t.test('resident directory, audit, permissions and revocation',async()=>{
+    assert.equal((await fetch(base+'/admin/trust/residents',{headers})).status,403)
+    const directory=async()=> (await (await call('residents')).json()).users[0]
+    const u=await directory()
+    assert.ok(u.registered && u.seen && u.uid)
+    assert.equal(u.sessions,undefined)
+    assert.equal(u.hash,undefined)
+    assert.deepEqual([u.total,u.rating,u.confirmed,u.rejected],[1,1,1,0])
+    const list=async tab=>(await (await call('residents?tab='+tab+'&uid='+u.uid)).json()).rows
+    assert.equal((await list('reports'))[0].id,record.id)
+    const change=async(action,version,args={})=>(await call('residents',{uid:u.uid,action,version,reason:'test',...args})).status
+    assert.equal(await change('adjust',0,{reason:'  ',delta:1}),400)
+    assert.equal(await change('adjust',0,{delta:80}),400)
+    assert.equal(await change('adjust',0,{delta:-5}),204)
+    assert.equal(await change('adjust',0,{delta:-5}),409)
+    assert.equal((await list('events'))[0].delta,-5)
+    assert.equal((await directory()).trust,30)
+    assert.equal(await change('revoke',1),204)
+    assert.equal((await fetch(base+'/get_points',{headers})).status,401)
+    const signIn=()=>fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({email:u.email,password:'example-test-pass'})})
+    const newToken=(await (await signIn()).json()).token
+    const me=async()=> (await fetch(base+'/api/auth/me',{headers:{Authorization:'Bearer '+newToken}})).status
+    assert.equal(await me(),200)
+    assert.equal(await change('block',2,{days:2}),400)
+    assert.equal(await change('block',2,{days:7}),204)
+    assert.ok((await directory()).blocked>Date.now())
+    assert.equal(await me(),401)
+    assert.equal((await signIn()).status,403)
+    assert.equal(await change('unblock',3),204)
+    assert.equal(await me(),401)
+    assert.equal((await signIn()).status,200)
+    assert.equal(await change('block',4,{days:-1}),204)
+    assert.equal((await directory()).blocked,-1)
+    assert.equal((await signIn()).status,403)
+    const audit=await list('audit')
+    assert.deepEqual(audit.map(r=>r.action),['block','unblock','block','revoke','adjust','staff'])
+    assert.equal(audit[0].actor,'admin')
+    assert.equal(audit[0].reason,'test')
+  })
+  const current=(await (await call('state?refresh=1')).json()).points[0]
+  assert.equal(current.confidence,'pending')
+  assert.equal(current.support,1)
+  assert.ok(current.updatedAt>0)
   assert.equal(current.fuel_count,1)
   assert.equal((await call('site',{...current,missing:true})).status,204)
   assert.equal((await call('site',current)).status,409)

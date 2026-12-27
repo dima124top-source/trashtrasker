@@ -37,19 +37,23 @@ let {points=[],history=[]} = read('state.json',{})
 let online = false
 let last = null
 let running
+function siteSnapshot({confidence,support,updatedAt,validUntil,...site}){
+  return JSON.stringify(site)
+}
 async function sync(){
   if(running) return running
   running=(async()=>{
     const was=online
     let changed=false
     try {
-      const response=await fetch(rig+'/get_points',{headers,redirect:'error',signal:AbortSignal.timeout(5000)})
+      const response=await fetch(rig+'/admin/trust/dispatch',{headers,redirect:'error',signal:AbortSignal.timeout(5000)})
       if(!response.ok) throw Error()
       const next=await response.json()
       if(!Array.isArray(next)) throw Error()
       changed=JSON.stringify(points)!==JSON.stringify(next)
       if(changed){
-        const records=next.filter(p=>JSON.stringify(p)!==JSON.stringify(points.find(q=>q.id===p.id)))
+        const previous=new Map(points.map(p=>[p.id,siteSnapshot(p)]))
+        const records=next.filter(p=>siteSnapshot(p)!==previous.get(p.id))
           .map(p=>({...p,time:Date.now(),action:!points.length?'Загрузка':p.missing?'Отсутствует':points.some(q=>q.id===p.id)?'Изменение':'Добавление'}))
         const log=[...records,...history].slice(0,1000)
         write('state.json',{points:next,history:log})
@@ -108,9 +112,34 @@ app.get('/api/events',(req,res)=>{
   const timer=setInterval(()=>{if(!sessions.has(req.token)||sessions.get(req.token).expires<Date.now())res.end();else res.write(': keepalive\n\n')},20000)
   res.on('close',()=>{clearInterval(timer);events.delete(res)})
 })
+const betaFile=process.env.BETA_DB || path.resolve(dir,'../beta/points.json.sqlite')
+app.use('/api/beta',(req,res,next)=>{
+  if(req.user!=='admin'||req.method!=='GET')return res.sendStatus(403)
+  let db
+  try {
+    db=new (require('node:sqlite').DatabaseSync)(betaFile,{readOnly:true})
+    db.exec('PRAGMA query_only=ON; BEGIN')
+    if(req.path==='/state'){
+      const trust=require('../server/trust')
+      const points=JSON.parse(db.prepare('SELECT points FROM tracker WHERE id=1').get().points)
+        .map(p=>trust.inspect(db,p))
+      const byId=new Map(points.map(p=>[p.id,p]))
+      const history=db.prepare('SELECT site,time,afterCount FROM reports ORDER BY id DESC LIMIT 1000').all()
+        .filter(r=>byId.has(r.site)).map(r=>({...byId.get(r.site),fuel_count:r.afterCount,time:r.time,action:'Отметка жителя'}))
+      return res.json({points,history,name:req.user,betaAvailable:true,last:Date.now()})
+    }
+    if(req.path!=='/admin/trust/residents')return res.sendStatus(404)
+    const router=express.Router()
+    require('../server/residents').routes(router,{db})
+    return router(req,res,next)
+  }catch(err){
+    console.error('Beta database unavailable',err.message)
+    res.sendStatus(503)
+  }finally{db?.close()}
+})
 app.get('/api/state',async(req,res)=>{
   if(req.query.refresh)await sync()
-  res.json({points,history,online,last,name:req.user,users:req.user==='admin'?users.map(u=>u.name):[req.user]})
+  res.json({points,history,online,last,name:req.user,betaAvailable:req.user==='admin'&&fs.existsSync(betaFile),users:req.user==='admin'?users.map(u=>u.name):[req.user]})
 })
 app.post('/api/account',(req,res)=>{
   const {name,key,remove}=req.body
@@ -128,6 +157,22 @@ app.post('/api/account',(req,res)=>{
   if(name==='admin')fs.rmSync(file('first-login.txt'),{force:true})
   for(const [token,s] of sessions)if(s.name===name&&token!==req.token)sessions.delete(token)
   res.sendStatus(204)
+})
+app.all(['/api/trust','/api/residents'],async(req,res)=>{
+  if(req.user!=='admin' || !['GET','POST'].includes(req.method))return res.sendStatus(403)
+  const post=req.method==='POST'
+  try{
+    const query=post?'':'?'+new URLSearchParams(req.query)
+    const r=await fetch(rig+'/admin/trust'+(req.path==='/api/residents'?'/residents':'')+query,{
+      method:req.method,redirect:'error',headers:{...headers,'Content-Type':'application/json'},
+      body:post?JSON.stringify(req.body):undefined,signal:AbortSignal.timeout(6000)
+    })
+    if(!r.ok)return res.sendStatus(r.status===401?502:r.status)
+    if(!post)return res.json(await r.json())
+    await running
+    await sync()
+    res.sendStatus(204)
+  }catch{res.sendStatus(502)}
 })
 app.post('/api/site',async(req,res)=>{
   try{

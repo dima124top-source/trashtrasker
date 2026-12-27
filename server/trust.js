@@ -1,0 +1,141 @@
+const DAY = 86400000;
+const WINDOW = 1800000;
+function weight(score) {
+  return [2,5,10,15,20][Math.min(4,Math.floor(score/20))];
+}
+
+function migrate(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS trust_events(
+      id INTEGER PRIMARY KEY, email TEXT REFERENCES users(email), time INTEGER,
+      reason TEXT, delta INTEGER, report INTEGER REFERENCES reports(id), peer TEXT, site INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS trust_user ON trust_events(email,time);
+    CREATE TABLE IF NOT EXISTS flags(
+      id INTEGER PRIMARY KEY, email TEXT, site INTEGER, time INTEGER, reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS reports_site ON reports(site,time);
+    CREATE INDEX IF NOT EXISTS reports_time ON reports(email,time);
+  `);
+  if (db.prepare('PRAGMA user_version').get().user_version < 2) {
+    db.exec(`
+      ALTER TABLE users ADD COLUMN trust INTEGER NOT NULL DEFAULT 30;
+      ALTER TABLE reports ADD COLUMN weight INTEGER;
+      ALTER TABLE reports ADD COLUMN verdict TEXT;
+      ALTER TABLE reports ADD COLUMN active INTEGER NOT NULL DEFAULT 0;
+      PRAGMA user_version=2;
+    `);
+    for (const u of db.prepare('SELECT email FROM users WHERE verified=1').all())
+      adjust(db,u.email,'verified',3);
+  }
+}
+
+function adjust(db,email,reason,amount,report=null,peer=null,now=Date.now()) {
+  const old = db.prepare('SELECT trust FROM users WHERE email=?').get(email).trust;
+  const delta = Math.max(-old,Math.min(100-old,amount));
+  db.prepare('UPDATE users SET trust=trust+? WHERE email=?').run(delta,email);
+  db.prepare('INSERT INTO trust_events(email,time,reason,delta,report,peer,site) VALUES(?,?,?,?,?,?,?)')
+    .run(email,now,reason,delta,report?.id??null,peer,report?.site??null);
+}
+
+function votes(db,site,now) {
+  return db.prepare(`SELECT * FROM reports WHERE site=? AND active=1 AND time>? AND time<=?
+    ORDER BY afterCount,id`).all(site,now-WINDOW,now);
+}
+
+function consensus(rows,previous) {
+  if (!rows.length) return {fuel_count:previous,confidence:'stale',support:0};
+  const total = rows.reduce((n,r)=>n+r.weight,0);
+  let sum = 0, value;
+  for (const [i,row] of rows.entries()) {
+    sum += row.weight;
+    if (2*sum < total) continue;
+    value = row.afterCount;
+    if (2*sum===total && rows[i+1].afterCount===previous) value=previous;
+    break;
+  }
+  const matches = rows.filter(r=>r.afterCount===value);
+  const majority = matches.reduce((n,r)=>n+r.weight,0)*2>total;
+  return {fuel_count:value, support:matches.length,
+    confidence:matches.length>=2 && matches.length*2>rows.length && majority ? 'high' : rows.length>1 ? 'conflict' : 'pending'};
+}
+
+function inspect(db,point,now=Date.now(),email) {
+  const rows = votes(db,point.id,now);
+  if (!rows.length) {
+    // After expiry retain only the last observation, never a rejected cached aggregate.
+    const last = db.prepare('SELECT afterCount,time FROM reports WHERE site=? AND active=1 ORDER BY time DESC,id DESC LIMIT 1').get(point.id);
+    const base = db.prepare('SELECT initialCount FROM site_baselines WHERE site=?').get(point.id);
+    const count = last?.afterCount ?? base?.initialCount ?? point.fuel_count;
+    return {...point,...consensus([],count),updatedAt:last?.time??0,validUntil:0};
+  }
+  const result = consensus(rows,point.fuel_count);
+  const matching = rows.filter(r=>r.afterCount===result.fuel_count);
+  return {...point,...result,updatedAt:Math.max(...matching.map(r=>r.time)),
+    validUntil:Math.min(...rows.map(r=>r.time))+WINDOW,
+    ownCount:rows.find(r=>r.email===email)?.afterCount};
+}
+
+function check(db,email,site,count,now=Date.now()) {
+  const latest = db.prepare('SELECT * FROM reports WHERE email=? AND site=? AND active=1').get(email,site);
+  if (latest && latest.afterCount===count && latest.time>now-WINDOW) return 204;
+  const recent = db.prepare('SELECT count(*) n FROM reports WHERE email=? AND time>?').get(email,now-60000);
+  if (recent.n<6) return 0;
+  db.prepare(`INSERT INTO flags(email,site,time,reason) SELECT ?,?,?,'rate'
+    WHERE NOT EXISTS(SELECT 1 FROM flags WHERE email=? AND time>?)`).run(email,site,now,email,now-60000);
+  return 429;
+}
+
+function record(db,email,point,count,now=Date.now()) {
+  db.prepare('INSERT OR IGNORE INTO site_baselines VALUES(?,?)').run(point.id,point.fuel_count);
+  const recent = db.prepare('SELECT 1 FROM reports WHERE email=? AND site=? AND time>? AND score=1')
+    .get(email,point.id,now-DAY);
+  const user = db.prepare('SELECT trust FROM users WHERE email=?').get(email);
+  db.prepare('UPDATE reports SET active=0 WHERE email=? AND site=? AND active=1').run(email,point.id);
+  db.prepare(`INSERT INTO reports(email,site,beforeCount,afterCount,time,score,weight,active)
+    VALUES(?,?,?,?,?,?,?,1)`).run(email,point.id,point.fuel_count,count,now,recent?0:1,weight(user.trust));
+  const rows = votes(db,point.id,now);
+  const result = consensus(rows,point.fuel_count);
+  if (result.confidence==='high' && count===result.fuel_count) {
+    const matching = rows.filter(r=>r.afterCount===count);
+    for (const report of matching) {
+      const peer = matching.find(r=>r.email!==report.email &&
+        (r.email===email || report.email===email));
+      if (!peer) continue;
+      const awarded = db.prepare(`SELECT 1 FROM trust_events WHERE email=? AND reason='peer'
+        AND (report=? OR (time>? AND (site=? OR peer=?)))`)
+        .get(report.email,report.id,now-DAY,point.id,peer.email);
+      const gain = db.prepare("SELECT coalesce(sum(delta),0) n FROM trust_events WHERE email=? AND time>? AND reason='peer'")
+        .get(report.email,now-DAY).n;
+      if (!awarded && gain<10) adjust(db,report.email,'peer',2,report,peer.email,now);
+    }
+  }
+  return result.fuel_count;
+}
+
+function review(db,id,reason,actor='CLI') {
+  const amount = {staff:5,false_report:-5,abuse:-20}[reason];
+  if (!Number.isInteger(amount)) throw Error('Invalid decision');
+  const row = db.prepare('SELECT * FROM reports WHERE id=? AND verdict IS NULL').get(id);
+  if (!row) throw Error('Unknown or already reviewed report');
+  db.prepare('UPDATE reports SET verdict=?,active=CASE WHEN ?<0 THEN 0 ELSE active END WHERE id=?')
+    .run(reason,amount,id);
+  if (amount<0) {
+    db.prepare('UPDATE reports SET score=0 WHERE id=?').run(id);
+    const snapshot = db.prepare('SELECT points FROM tracker WHERE id=1').get();
+    if (snapshot && row.active) {
+      const points = JSON.parse(snapshot.points);
+      const point = points.find(p=>p.id===row.site);
+      if (point) {
+        point.fuel_count = inspect(db,point).fuel_count;
+        point.revision = (point.revision??0)+1;
+        db.prepare('UPDATE tracker SET points=? WHERE id=1').run(JSON.stringify(points));
+      }
+    }
+  }
+  const before=db.prepare('SELECT trust FROM users WHERE email=?').get(row.email).trust;
+  adjust(db,row.email,reason,amount,row);
+  require('./residents').audit(db,actor,row.email,reason,reason,before,Math.max(0,Math.min(100,before+amount)),id);
+}
+
+module.exports = {migrate,adjust,inspect,check,record,review,consensus,weight};

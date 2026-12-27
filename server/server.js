@@ -1,5 +1,6 @@
+const trust = require('./trust');
 const { createServer } = require('node:http');
-const { readFileSync, writeFileSync, renameSync } = require('node:fs');
+const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const express = require('express');
 const { Server } = require('socket.io');
@@ -18,14 +19,14 @@ function distance(point, lat, lon) {
 }
 
 const { timingSafeEqual } = require('node:crypto');
-function createTracker(file, keys) {
+function createTracker(file, keys, mailer) {
   if (!Array.isArray(keys) || !keys.length || keys.some(k=>typeof k!=='string' || k.length<22))
     throw Error('Missing tracker credentials');
   const allowed = keys.map(k => Buffer.from('Bearer '+k));
   function authorized(req) {
     if (req.headers.origin) return false;
     const header = Buffer.from(req.headers.authorization || '');
-    return allowed.some(key => key.length===header.length && timingSafeEqual(key,header));
+    return allowed.some(key => key.length===header.length && timingSafeEqual(key,header)) || !!session(req);
   }
   const app = express();
   const server = createServer(app);
@@ -34,12 +35,60 @@ function createTracker(file, keys) {
     allowRequest: (req, done) => done(null, authorized(req))});
   app.use((req,res,next)=>{
     res.set('Cache-Control','no-store');
+    if (req.headers.origin) return res.sendStatus(401);
+    next();
+  });
+  app.use(express.json({ limit: '4kb' }));
+  const storage = require('./database')(file, server);
+  const session = require('./accounts')(app, storage.db, mailer, storage.transaction);
+  app.use((req,res,next)=>{
     if (!authorized(req)) return res.sendStatus(401);
     next();
   });
+  // Only the panel's private credential may access resident records.
+  app.use('/admin/trust',(req,res,next)=>{
+    const header=Buffer.from(req.headers.authorization || '');
+    if (header.length!==allowed[0].length || !timingSafeEqual(header,allowed[0])) return res.sendStatus(403);
+    next();
+  });
+  require('./residents').routes(app,storage,io);
+  io.use((socket,next)=>{
+    const user=session(socket.request);
+    if (!user && !authorized(socket.request)) return next(Error('Unauthorized'));
+    socket.data.email=user?.email;
+    next();
+  });
+  app.get('/admin/trust',(req,res)=>{
+    const {tab='pending',q='',offset='0'}=req.query;
+    if (!['pending','all','flags','events'].includes(tab) || typeof q!=='string' ||
+        q.length>254 || typeof offset!=='string' || !/^\d{1,8}$/.test(offset)) return res.sendStatus(400);
+    const source = tab==='flags' ? 'flags' : tab==='events' ? 'trust_events' : 'reports';
+    const fields = source==='reports' ? 'r.beforeCount,r.afterCount,r.verdict' :
+      source==='flags' ? 'r.reason' : 'r.reason,r.delta,r.report';
+    const search=q.trim().replace(/^#/,'').replace(/^№/,'').toLowerCase();
+    const rows=storage.db.prepare(`SELECT r.id,r.site,r.email,r.time,u.name,u.trust,${fields}
+      FROM ${source} r JOIN users u ON r.email=u.email
+      WHERE (instr(lower(r.email),?) OR instr(lower(u.name),?) OR CAST(r.site AS TEXT)=?)
+      ${tab==='pending'?'AND r.verdict IS NULL':''}
+      ORDER BY r.id DESC LIMIT 26 OFFSET ?`).all(search,search,search,Number(offset));
+    res.json({rows:rows.slice(0,25),more:rows.length>25});
+  });
+  app.post('/admin/trust',(req,res)=>{
+    const {id,decision}=req.body || {};
+    if (!Number.isSafeInteger(id) || id<1 || !['staff','false_report','abuse'].includes(decision))
+      return res.sendStatus(400);
+    const report=storage.db.prepare('SELECT verdict FROM reports WHERE id=?').get(id);
+    if (!report) return res.sendStatus(404);
+    if (report.verdict!==null) return res.sendStatus(409);
+    storage.transaction(()=>trust.review(storage.db,id,decision,'admin'));
+    points = JSON.parse(storage.db.prepare('SELECT points FROM tracker WHERE id=1').get().points);
+    io.emit('points_updated');
+    res.sendStatus(204);
+  });
+  const snapshot = storage.db.prepare('SELECT points FROM tracker WHERE id=1').get();
   let points;
   try {
-    points = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    points = JSON.parse(snapshot?.points ?? readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     points = [];
@@ -53,12 +102,22 @@ function createTracker(file, keys) {
     }
     ids.add(p.id);
   }
-  app.use(express.json({ limit: '4kb' }));
   app.get('/health', (_, res) => res.json({ status: 'ok' }));
-  app.get('/get_points', (_, res) => res.json(points));
-  function commit(next, res) {
-    writeFileSync(file + '.tmp', JSON.stringify(next, null, 2));
-    renameSync(file + '.tmp', file);
+  function current(p) { return trust.inspect(storage.db,p); }
+  app.get('/admin/trust/dispatch', (req,res)=>{
+    const now=Date.now();
+    res.json(points.map(p=>trust.inspect(storage.db,p,now)));
+  });
+  app.get('/get_points', (req,res) => {
+    const mobile = session(req);
+    res.json(points.map(p=>{
+      const status = trust.inspect(storage.db,p,Date.now(),mobile?.email);
+      return mobile ? status : {...p,fuel_count:status.fuel_count};
+    }));
+  });
+  if (!snapshot) storage.commit(points);
+  function commit(next, res, point, count, resetSite) {
+    storage.commit(next, session(res.req)?.email, point, count, resetSite);
     points = next;
     io.emit('points_updated');
     res.sendStatus(204);
@@ -82,25 +141,31 @@ function createTracker(file, keys) {
     if ((old.revision ?? 0) !== revision || lat !== old.lat || lon !== old.lon)
       return res.sendStatus(409);
     // Existing counts change only through the location-checked endpoint.
-    if (old.total_capacity && (fuel_count !== old.fuel_count || total_capacity < 1))
+    if (old.total_capacity && (fuel_count !== current(old).fuel_count || total_capacity < 1))
       return res.sendStatus(409);
+    if (old.total_capacity===total_capacity && !!old.missing===missing) return res.sendStatus(204);
     const changed = {...old, total_capacity, fuel_count, missing, revision: revision + 1};
-    commit(points.map(p => p === old ? changed : p), res);
+    commit(points.map(p => p === old ? changed : p), res, null, null, old);
   });
 
   app.post('/update_fuel', (req, res) => {
     const { id, fuel_count, user_lat, user_lon, previous_count } = req.body ?? {};
     if (!Number.isSafeInteger(id) || !Number.isSafeInteger(fuel_count) ||
         !coordinates(user_lat, user_lon)) return res.sendStatus(400);
-    const point = points.find(p => p.id === id);
+    const stored = points.find(p => p.id === id);
+    const point = stored && current(stored);
     if (!point) return res.sendStatus(404);
     if (point.missing) return res.sendStatus(409);
     if (fuel_count < 0 || fuel_count > point.total_capacity) return res.sendStatus(400);
     if (distance(point, user_lat, user_lon) > 100) return res.sendStatus(403);
     if (previous_count !== undefined && previous_count !== point.fuel_count) return res.sendStatus(409);
-    if (fuel_count === point.fuel_count) return res.sendStatus(204);
-    commit(points.map(p => p === point ?
-      { ...p, fuel_count, revision: (p.revision ?? 0) + 1 } : p), res);
+    const user = session(req);
+    if (user) {
+      const status = trust.check(storage.db,user.email,id,fuel_count);
+      if (status) return res.sendStatus(status);
+    } else if (fuel_count === point.fuel_count) return res.sendStatus(204);
+    commit(points.map(p => p === stored ?
+      { ...p, fuel_count, revision: (p.revision ?? 0) + 1 } : p), res, point, fuel_count, user ? null : stored);
   });
   return server;
 }
@@ -111,7 +176,7 @@ if (require.main === module) {
   const host = '127.0.0.1';
   const secrets = process.env.TRACKER_SECRETS;
   if (!secrets) throw Error('Set TRACKER_SECRETS to the private key directory');
-  const keys = ['admin.key','mobile.key'].map(name=>readFileSync(join(secrets,name),'utf8').trim());
+  const keys = [readFileSync(join(secrets,'admin.key'),'utf8').trim()];
   const server = createTracker(process.env.POINTS_FILE || join(__dirname, 'points.json'),keys);
   server.listen(port, host, () => console.log('TrashTracker listening on', host, port));
 }

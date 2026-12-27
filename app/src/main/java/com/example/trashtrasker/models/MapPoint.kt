@@ -9,7 +9,12 @@ data class MapPoint(
     @SerializedName("lat") val lat: Double, // Делаем плоскую структуру
     @SerializedName("lon") val lng: Double,
     val missing: Boolean = false,
-    val revision: Int = 0
+    val revision: Int = 0,
+    val confidence: String? = null,
+    val support: Int = 0,
+    val validUntil: Long = 0,
+    val updatedAt: Long = 0,
+    val ownCount: Int? = null
 )
 
 

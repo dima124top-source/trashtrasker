@@ -47,6 +47,14 @@ class MapManager(
     private fun redraw(): Unit = binding.pins.update(pages.filtered().filter { pages.visible(it) })
     override fun onCreate(owner: LifecycleOwner) {
         pages.setup()
+        activity.lifecycleScope.launch {
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    kotlinx.coroutines.delay(60000)
+                    viewModel.fetchMarkers()
+                }
+            }
+        }
         binding.mapView.addOnDidFailLoadingMapListener { error ->
             Log.e("TrashMap", error)
             message("Не удалось загрузить карту")
@@ -84,6 +92,7 @@ class MapManager(
             val location = map?.locationComponent
             when {
                 !hasLocation() -> requestLocation()
+                !locationEnabled() -> activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
                 location == null || !location.isLocationComponentActivated -> message("Карта загружается")
                 else -> location.setCameraMode(CameraMode.TRACKING, 750L, 15.0, null, null, null)
             }
@@ -96,6 +105,28 @@ class MapManager(
     }
 
     private fun message(text: String) = Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
+
+    private fun locationEnabled() = androidx.core.location.LocationManagerCompat.isLocationEnabled(
+        activity.getSystemService(android.location.LocationManager::class.java)
+    )
+
+    private fun freshLocation(): Location? {
+        if (!hasLocation() || !locationEnabled()) return null
+        val component = map?.locationComponent ?: return null
+        if (!component.isLocationComponentActivated || !component.isLocationComponentEnabled) return null
+        return component.lastKnownLocation?.takeIf {
+            val age = android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos
+            it.hasAccuracy() && usableFix(age, it.accuracy)
+        }
+    }
+
+    private fun locationHint() = when {
+        !hasLocation() -> "Разрешите доступ к геопозиции"
+        !locationEnabled() -> "Включите геолокацию на устройстве"
+        ContextCompat.checkSelfPermission(activity, android.Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED -> "Разрешите точную геопозицию в настройках приложения"
+        else -> "Ждём свежие координаты с точностью до 50 м"
+    }
 
     private fun hasLocation() = listOf(android.Manifest.permission.ACCESS_FINE_LOCATION,
         android.Manifest.permission.ACCESS_COARSE_LOCATION).any {
@@ -151,6 +182,13 @@ class MapManager(
             }.show()
     }
 
+    private fun MapPoint.statusLabel() = when (confidence) {
+        "high" -> "Подтверждено жителями"
+        "pending" -> "Требуется подтверждение"
+        "conflict" -> "Отметки расходятся"
+        else -> if (updatedAt > 0) "Данные устарели" else "Нет отметок"
+    }
+
     private fun updateMarkers(points: List<MapPoint>) {
         // MapLibre can round coordinates when reading rendered features.
         val distance = FloatArray(1)
@@ -164,8 +202,9 @@ class MapManager(
         val features = candidates + points.map { point ->
             Feature.fromGeometry(Point.fromLngLat(point.lng, point.lat)).apply {
                 addNumberProperty("site", point.id)
+                if (!point.missing) addStringProperty("confidence", point.confidence ?: "stale")
                 addStringProperty("detail", if (point.missing) "Площадка отсутствует"
-                    else "Полных: ${point.fuelCount} из ${point.totalCapacity}")
+                    else "Полных: ${point.fuelCount} из ${point.totalCapacity} · ${point.statusLabel()}")
                 addStringProperty("icon", "bin-${if (point.missing) -2 else percent(point.fuelCount, point.totalCapacity)}")
             }
         }
@@ -202,13 +241,14 @@ class MapManager(
         val save = view.findViewById<Button>(R.id.btn_tank_full)
         var original = viewModel.pointsState.value.firstOrNull { it.id == id }?.fuelCount ?: return
         var saving = false
+        var own = current.ownCount
         fun render(count: Int) {
             strip.update(count,slider.max)
             description.text = "$count из ${slider.max}"
             minus.isEnabled = count > 0
             plus.isEnabled = count < slider.max
-            save.isEnabled = !saving && count != original
-            save.text = if (saving) "Сохраняем…" else if (count == original) "Сохранить" else "Сохранить · $original → $count"
+            save.isEnabled = !saving && count != own
+            save.text = if (saving) "Сохраняем…" else if (count == own) "Вы уже отметили" else if (count == original) "Подтвердить · $count" else "Сохранить · $original → $count"
         }
         slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) = render(progress)
@@ -223,11 +263,13 @@ class MapManager(
         save.apply {
             setOnClickListener {
                 val point = viewModel.pointsState.value.find { it.id == id } ?: return@setOnClickListener
-                val location = map?.locationComponent?.takeIf {
-                    hasLocation() && it.isLocationComponentActivated && it.isLocationComponentEnabled
-                }?.lastKnownLocation
+                val location = freshLocation()
                 if (location == null) {
-                    message("Координаты ещё не определены")
+                    when {
+                        ContextCompat.checkSelfPermission(activity, android.Manifest.permission.ACCESS_FINE_LOCATION)
+                            != PackageManager.PERMISSION_GRANTED -> requestLocation()
+                        else -> message(locationHint())
+                    }
                     return@setOnClickListener
                 }
                 val results = FloatArray(1)
@@ -249,6 +291,16 @@ class MapManager(
         val job = activity.lifecycleScope.launch {
             viewModel.pointsState.collect { points ->
                 val point = points.find { it.id == id }
+                if (point != null) {
+                    own = point.ownCount
+                    val state = point.statusLabel()
+                    val age = if (point.updatedAt>0) android.text.format.DateUtils.getRelativeTimeSpanString(
+                        point.updatedAt,System.currentTimeMillis(),60000).toString() else ""
+                    val support = if (point.support>0) " · За это число: ${point.support}" else ""
+                    view.findViewById<TextView>(R.id.address).text =
+                        listOf(pages.address(point.lat,point.lng),state+support,age).filter { it.isNotBlank() }.joinToString("\n")
+                    render(slider.progress)
+                }
                 if (point == null || point.missing) popup.dismiss()
                 else if (!saving && (slider.max != point.totalCapacity || point.fuelCount != original)) {
                     if (slider.progress != original && slider.max == point.totalCapacity) {
@@ -263,10 +315,8 @@ class MapManager(
         }
         val distanceJob = activity.lifecycleScope.launch {
             while (popup.isShowing) {
-                val loc = map?.locationComponent?.takeIf {
-                    hasLocation() && it.isLocationComponentActivated && it.isLocationComponentEnabled
-                }?.lastKnownLocation
-                radius.text = if (loc == null) "Местоположение ещё не определено" else {
+                val loc = freshLocation()
+                radius.text = if (loc == null) locationHint() else {
                     val distance = FloatArray(1)
                     Location.distanceBetween(loc.latitude,loc.longitude,current.lat,current.lng,distance)
                     if (distance[0] <= 100f) "Вы в радиусе 100 м"
@@ -279,7 +329,11 @@ class MapManager(
     }
 
     override fun onStart(owner: LifecycleOwner) = binding.mapView.onStart()
-    override fun onResume(owner: LifecycleOwner) = binding.mapView.onResume()
+    override fun onResume(owner: LifecycleOwner) {
+        binding.mapView.onResume()
+        enableLocation()
+        refreshData()
+    }
     override fun onPause(owner: LifecycleOwner) = binding.mapView.onPause()
     override fun onStop(owner: LifecycleOwner) = binding.mapView.onStop()
     override fun onDestroy(owner: LifecycleOwner) {
@@ -295,7 +349,8 @@ class MapManager(
                 val request = UpdateFuelRequest(id, count, lat, lng, original)
                 val response = RetrofitClient.getApiService(activity).updateFuelStatus(request)
                 when {
-                    response.isSuccessful -> message("Количество сохранено")
+                    response.isSuccessful -> message("Отметка принята")
+                    response.code() == 429 -> message("Слишком много отметок. Подождите минуту")
                     response.code() == 409 -> message("Количество уже изменили. Проверьте данные")
                     response.code() == 403 -> message("Подойдите к площадке на 100 м")
                     else -> message("Ошибка сохранения: ${response.code()}")

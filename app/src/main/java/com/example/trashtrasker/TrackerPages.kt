@@ -179,12 +179,11 @@ internal class TrackerPages(
         if(tab==R.id.tab_pin) return
         rows.removeAllViews()
         if(tab==R.id.tab_user) {
-            rows.addView(text("Подключённое устройство",20,true),-1,dp(54))
+            rows.addView(ProfilePanel(a as MainActivity),-1,-2)
             rows.addView(Button(a).apply {
-                text = "Сменить ключ телефона"
+                text = "Выйти из аккаунта"
                 setOnClickListener {
-                    TokenManager(a).clearToken()
-                    a.recreate()
+                    (a as MainActivity).logout(this)
                 }
             })
             rows.addView(text("Настройки на этом устройстве",15,false,grey))

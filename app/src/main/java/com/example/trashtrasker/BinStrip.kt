@@ -16,7 +16,7 @@ internal fun tone(value: Int) = Color.parseColor(when {
 internal fun percent(value: Int, total: Int) =
     (value * 100L / total.coerceAtLeast(1)).toInt().coerceIn(0,100)
 
-internal fun pin(value: Int, density: Float): Bitmap {
+internal fun pin(value: Int, density: Float, status: String = ""): Bitmap {
     val size = if (value == -1) 32 else 46
     val image = Bitmap.createBitmap((size*density).toInt(), ((size+6)*density).toInt(), Bitmap.Config.ARGB_8888)
     val c = Canvas(image)
@@ -27,13 +27,26 @@ internal fun pin(value: Int, density: Float): Bitmap {
     paint.color = Color.WHITE
     c.drawPath(tip,paint)
     c.drawCircle(r,r,r,paint)
-    paint.color = tone(value)
+    paint.color = tone(if (status == "stale") -1 else value)
     c.drawCircle(r,r,r-2,paint)
     paint.color = Color.WHITE
     paint.textAlign = Paint.Align.CENTER
     paint.typeface = Typeface.DEFAULT_BOLD
     paint.textSize = if (value < 0) 17f else 12f
     c.drawText(when(value) { -1 -> "?"; -2 -> "×"; else -> "$value%" },r,r-(paint.ascent()+paint.descent())/2,paint)
+    if (status.isNotEmpty()) {
+        val x = size - 9f
+        c.drawCircle(x,9f,9f,paint)
+        paint.color = Color.parseColor(when (status) {
+            "high" -> "#096349"
+            "conflict" -> "#B42318"
+            "pending" -> "#965400"
+            else -> "#536371"
+        })
+        paint.textSize = 14f
+        val sign = when (status) { "high" -> "✓"; "conflict" -> "!"; "pending" -> "?"; else -> "–" }
+        c.drawText(sign,x,9f-(paint.ascent()+paint.descent())/2,paint)
+    }
     return image
 }
 

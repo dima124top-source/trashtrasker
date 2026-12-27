@@ -32,6 +32,7 @@ object RetrofitClient {
                     val token = tokenManager.getToken()
 
                     val requestBuilder = originalRequest.newBuilder()
+                    if (BuildConfig.BETA_KEY.isNotEmpty()) requestBuilder.header("X-Tracker-Test", BuildConfig.BETA_KEY)
                     if (!token.isNullOrEmpty()) {
                         requestBuilder.addHeader("Authorization", "Bearer $token")
                     }
@@ -70,4 +71,3 @@ object RetrofitClient {
         }
     }
 }
-

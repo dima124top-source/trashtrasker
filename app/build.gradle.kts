@@ -3,16 +3,25 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
-val useLan = file("src/lan/res/raw/rig.crt").isFile && !providers.gradleProperty("usbOnly").isPresent
-val trackerUrl = if (useLan) "https://192.168.31.138:8443/" else "http://127.0.0.1:15052/"
+val betaUrl = providers.gradleProperty("betaUrl").orNull
+val betaKey = providers.gradleProperty("betaKey").orNull ?: ""
+if (betaUrl != null) {
+    layout.buildDirectory.set(rootProject.layout.projectDirectory.dir("build/android-beta"))
+    require(betaUrl.matches(Regex("https://[a-z0-9-]+[.]((app[.])?lhr[.]life|localhost[.]run)/")))
+    require(betaKey.matches(Regex("[a-f0-9]{64}")))
+}
+val useLan = betaUrl == null && file("src/lan/res/raw/rig.crt").isFile && !providers.gradleProperty("usbOnly").isPresent
+val trackerUrl = betaUrl ?: if (useLan) "https://192.168.31.138:8443/" else "http://127.0.0.1:15052/"
 
 android {
+    if (betaUrl != null) buildTypes.getByName("debug").applicationIdSuffix = ".beta"
     if (useLan) sourceSets.getByName("debug").res.srcDir("src/lan/res")
     namespace = "com.example.trashtrasker"
     compileSdk = 36 // Исправлено: просто присваивание значения
 
     defaultConfig { // Вынесено из buildFeatures
         applicationId = "com.example.trashtrasker"
+        buildConfigField("String", "BETA_KEY", "\"$betaKey\"")
         minSdk = 23
         targetSdk = 36
         versionCode = 1

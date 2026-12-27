@@ -22,7 +22,42 @@ data class SiteRequest(
     val missing: Boolean, val revision: Int
 )
 
+data class Credentials(val email: String, val password: String)
+data class Account(val email: String)
+data class Session(val email: String, val token: String)
+
+data class Report(val id:Long, val site:Int, val beforeCount:Int, val afterCount:Int, val time:Long, val score:Int, val verdict:String? = null)
+data class TrustEvent(val time:Long, val reason:String, val delta:Int, val site:Int?)
+data class Profile(val trust:Int?, val events:List<TrustEvent>?, val name:String, val avatar:Int, val verified:Boolean, val total:Int,
+                   val rating:Int, val more:Boolean, val history:List<Report>)
+data class ProfileEdit(val name:String, val avatar:Int)
+data class EmailCode(val purpose:String, val email:String, val code:String?=null, val password:String?=null)
+
 interface MapApiService {
+    @GET("api/profile")
+    suspend fun profile(@retrofit2.http.Query("before") before:Long?): Response<Profile>
+
+    @POST("api/profile")
+    suspend fun editProfile(@Body edit:ProfileEdit): Response<Void>
+
+    @POST("api/auth/code")
+    suspend fun sendCode(@Body data:EmailCode): Response<Void>
+
+    @POST("api/auth/confirm")
+    suspend fun confirm(@Body data:EmailCode): Response<Void>
+
+    @POST("api/auth/login")
+    suspend fun login(@Body credentials: Credentials): Response<Session>
+
+    @POST("api/auth/register")
+    suspend fun register(@Body credentials: Credentials): Response<Session>
+
+    @GET("api/auth/me")
+    suspend fun account(): Response<Account>
+
+    @POST("api/auth/logout")
+    suspend fun logout(): Response<Void>
+
     @POST("save_site")
     suspend fun saveSite(@Body site: SiteRequest): Response<Void>
 

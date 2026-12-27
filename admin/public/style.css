@@ -65,3 +65,20 @@ dialog::backdrop{background:#0b251f66}dialog .head{padding:0}
 @media(max-width:930px){#app{display:block}aside{height:auto;position:static;flex-direction:row;align-items:center;overflow:auto;padding:8px}nav,footer{display:flex;margin:0;padding:0;border:0}aside button{white-space:nowrap;margin:0;width:auto;padding:9px}aside strong{margin-right:18px}#middle{grid-template-columns:1fr}#stats{grid-template-columns:1fr 1fr}#sync{font-size:0;gap:0}header{gap:6px}h1{font-size:24px}#add{padding:11px;font-size:13px}.filters{flex-wrap:wrap}main{padding:12px}#stats{gap:8px}#stats button{font-size:12px;padding:10px}#stats b{font-size:25px}.head{padding:10px}h2{font-size:18px}}
 .place{text-align:center;font-size:11px;font-weight:600;color:#53625e;text-shadow:0 1px white,0 -1px white,1px 0 white,-1px 0 white;pointer-events:none}
 aside button{white-space:nowrap;gap:10px;padding-inline:10px} @media(min-width:931px) and (max-width:1150px){aside button{font-size:14px;gap:5px;padding-inline:4px}}
+
+.trust-tools{flex-wrap:wrap} #trust-list small{display:block;color:#556962;margin-top:4px} #trust-list .primary{padding:8px 12px} dialog select{width:100%;margin-top:8px} dialog p{overflow-wrap:anywhere}
+
+aside{overflow:auto}
+.dispatch .head{flex-wrap:wrap;gap:8px}
+.dispatch .head span{color:#53625e;font-size:14px}
+.dispatch tbody th{background:#edf3f0;color:#324b42;font-size:15px}
+.dispatch tbody th[data-priority]{background:var(--mint);color:var(--g)}
+.resident-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:14px;margin-bottom:18px}
+.resident-stats strong{margin-top:8px;color:var(--g)}
+#people small{display:block;color:#556962;font-weight:400}
+#people button{padding:6px 0}
+#resident-card .row{flex-wrap:wrap}
+#resident-card p{overflow-wrap:anywhere}
+.audit-note{display:block;min-width:160px;max-width:320px;white-space:normal;overflow-wrap:anywhere}
+.available{color:#006947}
+.restricted,#resident-error{color:#ab3030}

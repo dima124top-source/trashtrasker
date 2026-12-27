@@ -1,8 +1,9 @@
 const $=s=>document.querySelector(s)
 const icon=name=>'<i data-lucide="'+name+'"></i>'
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
-const pages={home:['Обзор','layout-dashboard'],map:['Карта','map'],sites:['Площадки','layers'],review:['На проверке','clipboard-check'],users:['Пользователи','users'],history:['История','history'],settings:['Настройки','settings']}
+const pages={home:['Обзор','layout-dashboard'],map:['Карта','map'],dispatch:['Вывоз','truck'],sites:['Площадки','layers'],review:['На проверке','clipboard-check'],trust:['Доверие','shield-check'],residents:['Жители','users'],users:['Администраторы','user-cog'],history:['История','history'],settings:['Настройки','settings']}
 let state,sites=[],page='home',filter='',search='',map,pins,source,osm,addresses,town,picking=false,timer
+let beta=location.search==='?beta'
 const color=n=>n<0?'var(--gray)':n===100?'var(--r)':n>=75?'var(--a)':'var(--g)'
 const pct=p=>p.missing?-2:p.id?Math.floor(p.fuel_count*100/p.total_capacity):-1
 const dist=(a,b)=>Math.hypot((a.lat-b.lat)*111300,(a.lon-b.lon)*58400)
@@ -24,8 +25,12 @@ function toast(text){
   timer=setTimeout(()=>$('#toast').hidden=true,4000)
 }
 async function api(route,data){
+  if(beta && !['login','logout'].includes(route)){
+    if(data)throw Error('Бета-тест доступен только для просмотра')
+    route='beta/'+route.replace(/^residents/,'admin/trust/residents')
+  }
   const r=await fetch('/api/'+route,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})
-  if(r.status===401){source?.close();$('#app').hidden=true;$('#login').hidden=false}
+  if(r.status===401){clearInterval(window.betaTimer);document.querySelectorAll('dialog[open]').forEach(d=>d.close());source?.close();$('#app').hidden=true;$('#login').hidden=false}
   if(!r.ok)throw Error(({400:'Проверьте введённые данные',401:'Проверьте логин и пароль',409:'Данные изменились или запись уже существует. Обновите список.',429:'Повторите через минуту'})[r.status]||'Сервер недоступен')
   return r.status===204?null:r.json()
 }
@@ -80,7 +85,8 @@ function showMap(reset){
       }
       if(v<0&&map.getZoom()<17&&taken.some(t=>pt.distanceTo(t)<size+6))continue
       taken.push(pt)
-      const html='<div class="mark" style="--c:'+color(v)+'"><b>'+(v===-2?'×':v<0?'?':v+'%')+'</b></div>'
+      const badge=v<0?'':({high:'✓',pending:'?',conflict:'!'})[p.confidence]||'–'
+      const html='<div class="mark" style="--c:'+color(p.confidence==='stale'?-1:v)+'"><b>'+(v===-2?'×':v<0?'?':v+'%')+'</b></div>'+(badge?'<strong style="position:absolute;top:-4px;right:-4px;background:white;color:#283749;border-radius:50%;width:18px;text-align:center">'+badge+'</strong>':'')
       L.marker(xy,{title:address(p),icon:L.divIcon({className:v<0?'unknown':'known',html,iconSize:[size,size],iconAnchor:[size/2,size]})}).addTo(pins).on('click',()=>edit(...xy,p))
     }
   }
@@ -90,7 +96,7 @@ function table(list,hist=false){
   if(!list.length)return '<p class="pad">Нет записей</p>'
   return '<div class="table"><table><thead><tr><th>Площадка</th><th>Ориентир</th><th>Полных баков</th><th>Заполненность</th><th>'+(hist?'Событие · время':'')+'</th></tr></thead><tbody>'+list.map(p=>{
     const v=pct(p)
-    return '<tr '+(hist?'':'data-i="'+sites.indexOf(p)+'" tabindex="0"')+'><td>'+(p.id?'№ '+p.id:'OSM')+'</td><td>'+esc(address(p))+'</td><td>'+(v<0?'—':p.fuel_count+' из '+p.total_capacity)+'</td><td>'+(v<0?v===-2?'Отсутствует':'На проверке':'<span class="bar"><i style="--c:'+color(v)+';width:'+v+'%"></i></span>'+v+'%')+'</td><td>'+(hist?esc(p.action)+' · '+new Date(p.time).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Изменить ›')+'</td></tr>'
+    return '<tr '+(hist?'':'data-i="'+sites.indexOf(p)+'" tabindex="0"')+'><td>'+(p.id?'№ '+p.id:'OSM')+'</td><td>'+esc(address(p))+'</td><td>'+(v<0?'—':p.fuel_count+' из '+p.total_capacity)+'</td><td>'+(v<0?v===-2?'Отсутствует':'На проверке':'<span class="bar"><i style="--c:'+color(v)+';width:'+v+'%"></i></span>'+v+'%')+'</td><td>'+(hist?esc(p.action)+' · '+new Date(p.time).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):beta?'Просмотр':'Изменить ›')+'</td></tr>'
   }).join('')+'</tbody></table></div>'
 }
 function rows(){
@@ -99,14 +105,58 @@ function rows(){
  $('#rows').innerHTML=table(list)
  $('#number').textContent=list.length+' из '+sites.length
 }
+let refreshFailed=false
+function dispatchPanel(active){
+ if(refreshFailed || (!beta && (!state.online || source?.readyState!==EventSource.OPEN)))
+   return '<section class="card pad">Нет связи. Рекомендации появятся после синхронизации.</section>'
+ if(!active.length)return '<section class="card pad">Пока нет проверенных площадок для вывоза.</section>'
+ const groups=['Включить в рейс','Уточнить','Проверить заново','Есть свободные баки'].map(title=>({title,points:[]}))
+ const status={pending:'Одна отметка',conflict:'Отметки расходятся',stale:'Данные устарели'}
+ for(const p of active){
+   let group=2
+   if(p.confidence==='high')group=p.fuel_count===p.total_capacity?0:3
+   else if(p.confidence==='pending'||p.confidence==='conflict')group=1
+   groups[group].points.push(p)
+ }
+ function row(p){
+   const time=p.updatedAt?new Date(p.updatedAt).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'—'
+   const detail=p.confidence==='high'?'Совпавших отметок: '+p.support:
+     p.updatedAt?status[p.confidence]:'Нет отметок'
+   return `<tr><td>№ ${p.id}</td><td>${esc(address(p))}</td><td>${p.fuel_count} из ${p.total_capacity}</td>
+     <td>${time}</td><td>${esc(detail)}</td></tr>`
+ }
+ const sections=groups.map(({title,points},index)=>{
+   if(!points.length)return ''
+   points.sort((a,b)=>b.fuel_count/b.total_capacity-a.fuel_count/a.total_capacity || b.updatedAt-a.updatedAt || a.id-b.id)
+   return `<tbody><tr><th colspan="5" scope="rowgroup" ${index===0?'data-priority':''}>${title} · ${points.length}</th></tr>
+     ${points.map(row).join('')}</tbody>`
+ })
+ return `<section class="card dispatch"><div class="head"><h2>К вывозу · ${groups[0].points.length}</h2>
+   <span>Учитываются отметки за 30 минут</span></div>
+   <div class="table"><table><thead><tr><th>Площадка</th><th>Ориентир</th><th>Полных баков</th>
+   <th>Последняя отметка</th><th>Достоверность</th></tr></thead>${sections.join('')}</table></div></section>`
+}
 function render(reset=false){
+ if(['trust','residents','users'].includes(page)&&state.name!=='admin')page='home'
  const active=sites.filter(p=>p.id&&!p.missing),n=active.length,unknown=sites.filter(p=>!p.id).length
  const red=active.filter(p=>pct(p)===100).length,low=active.filter(p=>pct(p)<75).length
+ if(!$('#database')){
+   const select=document.createElement('select')
+   select.id='database'
+   select.setAttribute('aria-label','База данных')
+   select.innerHTML='<option value="main">Основная база</option><option value="beta">Бета-тест · просмотр</option>'
+   select.onchange=()=>location.assign(select.value==='beta'?'/?beta':'/')
+   $('#sync').before(select)
+ }
+ $('#database').hidden=!state.betaAvailable
+ $('#database').value=beta?'beta':'main'
+ $('#add').hidden=beta
+ $('[data-page="settings"]').hidden=beta
  $('h1').textContent=pages[page][0]
- $('nav').innerHTML=Object.entries(pages).slice(0,-1).filter(([id])=>id!=='users'||state.name==='admin').map(([id,[title,i]])=>'<button data-page="'+id+'">'+icon(i)+title+(id==='review'?'<small>'+unknown+'</small>':'')+'</button>').join('')
+ $('nav').innerHTML=Object.entries(pages).slice(0,-1).filter(([id])=>!beta||!['users','trust'].includes(id)).filter(([id])=>!['users','trust','residents'].includes(id)||state.name==='admin').map(([id,[title,i]])=>'<button data-page="'+id+'">'+icon(i)+title+(id==='review'?'<small>'+unknown+'</small>':'')+'</button>').join('')
  document.querySelectorAll('aside [data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page))
  $('#user').textContent=state.name;$('#avatar').textContent=state.name[0].toUpperCase()
- $('#sync').innerHTML=icon('refresh-cw')+(state.online?'На связи':'Нет связи')
+ $('#sync').innerHTML=icon('refresh-cw')+(beta?'Обновить':state.online?'На связи':'Нет связи')
  $('#sync').title='Обновить данные'
  $('#add').disabled=!state.online
  const home=page==='home'
@@ -121,7 +171,8 @@ function render(reset=false){
  }
  const d=$('#detail')
  if(home||page==='map')showMap(reset)
- if(home||page==='history')d.innerHTML='<section class="card"><div class="head"><h2>'+(home?'Последние изменения':'Журнал панели')+'</h2>'+(home?'<button data-page="history">Вся история →</button>':'')+'</div>'+table(home?state.history.slice(0,4):state.history,true)+'</section>'
+ if(home||page==='history')d.innerHTML='<section class="card"><div class="head"><h2>'+(beta?'Отметки жителей':home?'Последние изменения':'Журнал панели')+'</h2>'+(home?'<button data-page="history">Вся история →</button>':'')+'</div>'+table(home?state.history.slice(0,4):state.history,true)+'</section>'
+ else if(page==='dispatch')d.innerHTML=dispatchPanel(active)
  else if(page==='sites'||page==='review'){
    if(reset||!$('#rows')){
     d.innerHTML='<section class="card"><div class="filters"><input id="search" placeholder="Ориентир или номер площадки"><select id="filter"><option value="">Все статусы</option><option value="known">Проверено</option><option value="full">Полные</option><option value="review">На проверке</option><option value="missing">Отсутствуют</option></select><span id="number"></span></div><div id="rows"></div></section>'
@@ -130,7 +181,9 @@ function render(reset=false){
     $('#search').oninput=e=>{search=e.target.value;rows()}
    }
    rows()
- }else if(page==='map') d.innerHTML='<p>Нажмите на метку для редактирования. Адреса обозначают ближайший дом.</p>'
+ }else if(page==='map') d.innerHTML='<p>'+(beta?'Тестовая карта доступна только для просмотра.':'Нажмите на метку для редактирования.')+' Адреса обозначают ближайший дом.</p>'
+ else if(page==='residents')residentsPanel(d,reset)
+ else if(page==='trust')trustPanel(d,reset)
  else if(reset||!$('#account'))account()
  lucide.createIcons()
 }
@@ -146,6 +199,7 @@ function account(){
  }
 }
 function edit(lat,lon,p={}){
+ if(beta)return toast(address({lat,lon})+' · Только просмотр')
  const f=$('#site')
  $('#site h2').textContent=p.id?'Площадка № '+p.id:p.osm?'Проверка площадки':'Новая площадка'
  $('#fields').innerHTML='<p>Ориентир · '+esc(address({lat,lon}))+'</p><p>'+lat.toFixed(6)+', '+lon.toFixed(6)+'</p><label>Всего баков<input type="number" name="capacity" min="1" max="2147483647" required value="'+(p.total_capacity||'')+'"></label><label>Полных баков<input name="full" type="number" min="0" required value="'+(p.total_capacity?p.fuel_count:'')+'" '+(p.total_capacity?'readonly':'')+'></label>'+(p.total_capacity?'<p>Заполненность меняется на месте в приложении.</p>':'')+(p.id||p.osm?'<label><input type="checkbox" name="missing" '+(p.missing?'checked':'')+'> Площадка отсутствует</label>':'')
@@ -187,15 +241,33 @@ document.onkeydown=e=>{
 }
 $('#add').onclick=()=>{go('map');picking=true;$('#map').style.cursor='crosshair';toast('Укажите место на карте · Esc для отмены')}
 $('#close').onclick=()=>$('dialog').close()
-$('#logout').onclick=async()=>{await api('logout',{});location.reload()}
+$('#logout').onclick=async()=>{await api('logout',{});location.assign('/')}
 $('#sync').onclick=()=>refresh(true).catch(e=>toast(e.message))
 async function refresh(force=false){
- state=await api('state'+(force?'?refresh=1':''))
+ try{
+   state=await api('state'+(force?'?refresh=1':''))
+   refreshFailed=false
+ }catch(error){
+   refreshFailed=true
+   if(page==='dispatch')$('#detail').innerHTML=dispatchPanel([])
+   throw error
+ }
  sites=[...state.points,...osm.filter(p=>!state.points.some(q=>dist(p,q)<1))]
  render()
 }
+async function apiMainState(){
+ const r=await fetch('/api/state')
+ if(r.status===401){$('#login').hidden=false;throw Error('Войдите в панель')}
+ if(!r.ok)throw Error('Панель недоступна')
+ return r.json()
+}
 async function start(){
- await api('state')
+ if(!beta)await api('state')
+ if(beta){
+   const main=await apiMainState()
+   if(!main.betaAvailable){location.replace('/');return}
+   page='residents'
+ }
  const get=async path=>(await fetch(path)).json()
  town=await get('town.json')
  osm=(await get('boguchany.geojson')).features.map(f=>({lat:f.geometry.coordinates[1],lon:f.geometry.coordinates[0],osm:f.properties.osm}))
@@ -204,9 +276,17 @@ async function start(){
  })
  $('#login').hidden=true;$('#app').hidden=false
  await refresh()
+ if(beta){
+   clearInterval(window.betaTimer)
+   window.betaTimer=setInterval(()=>refresh().catch(e=>toast(e.message)),15000)
+   return
+ }
  source=new EventSource('/api/events')
  source.onmessage=()=>refresh().catch(e=>toast(e.message))
- source.onerror=()=>{if(source.readyState===EventSource.CLOSED)refresh().catch(()=>{})}
+ source.onerror=()=>{
+   if(page==='dispatch')render()
+   if(source.readyState===EventSource.CLOSED)refresh().catch(()=>{})
+ }
  source.onopen=()=>refresh().catch(e=>toast(e.message))
 }
 $('#login').onsubmit=async e=>{
@@ -216,3 +296,200 @@ $('#login').onsubmit=async e=>{
 }
 lucide.createIcons()
 start().catch(err=>{if($('#login').hidden)toast(err.message)})
+
+function trustPanel(root,reset){
+ if(state.name!=='admin'){go('home');return}
+ if(!reset && $('#trust-list')){ $('#trust-list').reload();return }
+ root.innerHTML=`<section class="card"><div class="filters trust-tools">
+  <select aria-label="Раздел доверия" id="trust-tab">
+   <option value="pending">Без решения</option><option value="all">Все отметки</option>
+   <option value="flags">Подозрительная активность</option><option value="events">Изменения доверия</option>
+  </select><input type="search" maxlength="254" aria-label="Поиск по отметкам" placeholder="Почта, имя или № площадки" id="trust-search">
+ </div><div id="trust-list"></div>
+ <div class="filters"><button id="prev">← Назад</button><span id="range"></span><button id="next">Далее →</button></div></section>`
+ const list=$('#trust-list'),tab=$('#trust-tab'),query=$('#trust-search')
+ const labels={manual:'Корректировка администратором',staff:'Подтверждено сотрудником',false_report:'Ложная отметка',abuse:'Систематический обман',
+  verified:'Подтверждение почты',peer:'Совпадение отметок',rate:'Более 6 отметок в минуту'}
+ const amounts={staff:'+5',false_report:'−5',abuse:'−20'}
+ let offset=0,seq=0,wait
+ async function load(){
+  const ticket=++seq
+  try{
+   const {rows,more}=await api('trust?'+new URLSearchParams({tab:tab.value,q:query.value,offset}))
+   if(ticket!==seq||!list.isConnected)return
+   if(!rows.length&&offset){offset-=25;return load()}
+   $('#prev').disabled=!offset
+   $('#next').disabled=!more
+   $('#range').textContent=rows.length?(offset+1)+'–'+(offset+rows.length):'0'
+   const reports=['pending','all'].includes(tab.value)
+   const heads=['Дата и время','Житель','Доверие','Площадка',...(reports?['Полных баков','Решение']:['Событие'])]
+   list.innerHTML=rows.length?'<div class="table"><table><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody></tbody></table></div>':'<p class="pad">Записей нет</p>'
+   for(const r of rows){
+    const tr=list.querySelector('tbody').insertRow()
+    const cell=value=>{const td=tr.insertCell();td.textContent=value;return td}
+    cell(new Date(r.time).toLocaleString('ru-RU'))
+    const person=cell(r.name||'Участник')
+    const email=document.createElement('small')
+    email.textContent=r.email
+    person.append(email)
+    cell(r.trust+' / 100')
+    cell(r.site?'№ '+r.site:'—')
+    if(!reports){
+      cell((labels[r.reason]||r.reason)+(r.delta==null?'':' · '+(r.delta>0?'+':'')+r.delta)+(r.report?' · Отметка №'+r.report:''))
+      continue
+    }
+    cell(r.beforeCount+' → '+r.afterCount)
+    const action=cell(r.verdict?labels[r.verdict]:'')
+    if(r.verdict)continue
+    const btn=document.createElement('button')
+    btn.className='primary'
+    btn.textContent='Проверить'
+    action.append(btn)
+    btn.onclick=()=>{
+      const dialog=document.createElement('dialog')
+      dialog.innerHTML=`<form class="pad"><h2>Отметка №${r.id}</h2>
+       <p>${esc(r.email)} · Доверие ${r.trust}/100</p>
+       <p>Площадка №${r.site} · Полных баков ${r.beforeCount} → ${r.afterCount}</p>
+       <p>${new Date(r.time).toLocaleString('ru-RU')}</p>
+       <label>Решение<select required><option value="">Выберите решение</option>${Object.keys(amounts).map(k=>'<option value="'+k+'">'+labels[k]+' ('+amounts[k]+')</option>').join('')}</select></label>
+       <p>Решение нельзя изменить. Для штрафа нужны доказательства. Расхождения в показаниях недостаточно.</p>
+       <div class="row"><button type="button">Отмена</button><button class="primary">Применить решение</button></div></form>`
+      document.body.append(dialog)
+      dialog.onclose=()=>dialog.remove()
+      dialog.querySelector('button').onclick=()=>dialog.close()
+      dialog.querySelector('form').onsubmit=async e=>{
+       e.preventDefault()
+       const decision=dialog.querySelector('select').value
+       dialog.querySelector('.primary').disabled=true
+       try{
+         await api('trust',{id:r.id,decision})
+         toast('Решение сохранено')
+       }catch(err){toast(err.message)}
+       finally{dialog.close();load()}
+      }
+      dialog.showModal()
+    }
+   }
+  }catch(err){if(ticket===seq&&list.isConnected)list.textContent=err.message}
+ }
+ list.reload=load
+ tab.onchange=()=>{offset=0;load()}
+ query.oninput=()=>{clearTimeout(wait);offset=0;wait=setTimeout(load,250)}
+ $('#next').onclick=()=>{offset+=25;load()}
+ $('#prev').onclick=()=>{offset=Math.max(0,offset-25);load()}
+ load()
+}
+
+function residentsPanel(root,reset){
+ if(!reset && root.refreshResidents && $('#residents')){root.refreshResidents();return}
+ const faces=['🌱','🌲','🦊','🐻','🦉','🌍']
+ const labels={block:'Блокировка',unblock:'Разблокировка',revoke:'Завершение всех сеансов',adjust:'Корректировка доверия',
+  manual:'Ручная корректировка',peer:'Совпадение отметок',verified:'Подтверждение почты',staff:'Подтверждено сотрудником',
+  false_report:'Ложная отметка',abuse:'Систематический обман'}
+ const date=t=>t?new Date(t).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Нет данных'
+ const until=t=>t===-1?'Бессрочно':t?'До '+date(t):'Доступ открыт'
+ const blocked=u=>u.blocked===-1||u.blocked>now
+ const status=u=>blocked(u)?until(u.blocked):'Доступ открыт'
+ const face=u=>faces[u.avatar]+' '+esc(u.name||'Участник')
+ const day=86400000
+ const metrics=[['Всего жителей',()=>true],['Активны за сутки',u=>u.seen>now-day],['Новые за неделю',u=>u.registered>now-7*day],['Заблокированы',blocked]]
+ let users=[],now,uid='',tab='reports',offset=0,seq=0
+ root.innerHTML=`<div id="residents">
+ <div class="resident-stats"></div><section class="card" id="directory">
+ <div class="filters trust-tools">
+ <input type="search" placeholder="Имя или почта" aria-label="Поиск жителей">
+ <select aria-label="Статус" id="resident-state"><option value="">Все жители</option><option value="open">Доступ открыт</option><option value="blocked">Заблокированы</option><option value="active">Активны за сутки</option><option value="verified">Почта подтверждена</option></select>
+ <select id="resident-sort" aria-label="Сортировка"><option value="seen">Последняя активность</option><option value="registered">Сначала новые</option><option value="trust">По доверию ↓</option><option value="low">По доверию ↑</option><option value="rating">По рейтингу</option><option value="total">По отметкам</option><option value="name">По имени</option></select>
+ <button id="audit">Журнал действий</button></div><div id="people"></div></section>
+ <section class="card pad" id="resident-card" hidden></section><p id="resident-error" role="alert"></p></div>`
+ const el=$('#residents'),directory=$('#directory'),card=$('#resident-card'),stats=$('.resident-stats')
+ const query=$('#directory input'),filter=$('#resident-state'),sort=$('#resident-sort'),error=$('#resident-error')
+ const table=(heads,rows)=>rows.length?'<div class="table"><table><thead><tr>'+heads.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(s=>'<td>'+s+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':'<p class="pad">Записей нет</p>'
+ function list(){
+  const q=query.value.trim().toLowerCase()
+  const check={open:u=>!blocked(u),blocked,active:metrics[1][1],verified:u=>u.verified}
+  const found=users.filter(u=>(!filter.value||check[filter.value](u))&&(u.name+' '+u.email).toLowerCase().includes(q))
+  const key=sort.value
+  found.sort((a,b)=>key==='name'?a.name.localeCompare(b.name,'ru'):key==='low'?a.trust-b.trust:b[key]-a[key])
+  $('#people').innerHTML=table(['Житель','Доверие','Рейтинг','Отметок','Последняя активность','Доступ'],found.map(u=>[
+   '<button data-person="'+u.uid+'">'+face(u)+'</button><small>'+esc(u.email)+'</small>',
+   u.trust+' / 100',u.rating,u.total,date(u.seen),'<span class="'+(blocked(u)?'restricted':'available')+'">'+status(u)+'</span>']))
+ }
+ query.oninput=filter.onchange=sort.onchange=list
+ $('#audit').onclick=()=>open('','audit')
+ function open(id,section){
+  uid=id;tab=section;offset=0;load()
+ }
+ function history(r){
+  if(tab==='reports')return [date(r.time),'№ '+r.site,r.beforeCount+' → '+r.afterCount,r.score,labels[r.verdict]||'Без решения']
+  if(tab==='events')return [date(r.time),labels[r.reason]||esc(r.reason),r.site?'№ '+r.site:'—',(r.delta>0?'+':'')+r.delta]
+  const change=r.action==='block'||r.action==='unblock'?until(r.result):r.result==null?'—':r.previous+' → '+r.result
+  return [date(r.time),esc(r.actor),esc(r.email),labels[r.action]+(r.report?' №'+r.report:''),change,
+    '<span class="audit-note">'+esc(r.report?labels[r.reason]:r.reason)+'</span>']
+ }
+ function detail({user:u,rows,more}){
+  const heads={reports:['Время','Площадка','Полных баков','Рейтинг','Решение'],events:['Время','Основание','Площадка','Баллы'],audit:['Время','Автор','Житель','Действие','Результат','Основание']}
+  const tabs={reports:'Отметки',events:'Доверие',audit:'Журнал действий'}
+  card.innerHTML='<button data-back>← Все жители</button>'+(u?`
+    <h2>${face(u)}</h2><p>${esc(u.email)} · ${u.verified?'Почта подтверждена':'Почта не подтверждена'} · ${status(u)}</p>
+    <p>Регистрация — ${date(u.registered)} · Последняя активность — ${date(u.seen)}</p>
+    <p>Доверие <b>${u.trust}/100</b> · Рейтинг <b>${u.rating}</b> · Отметок <b>${u.total}</b> · Подтверждено сотрудником <b>${u.confirmed}</b> · Отклонено <b>${u.rejected}</b></p>
+    <div class="row"><button data-action="adjust">Изменить доверие</button><button data-action="revoke">Завершить сеансы</button>
+    ${blocked(u)?'<button data-action="unblock">Разблокировать</button>':'<button class="restricted" data-action="block">Заблокировать</button>'}</div>
+    <div class="row">${Object.entries(tabs).map(([k,v])=>'<button data-tab="'+k+'" class="'+(tab===k?'primary':'')+'">'+v+'</button>').join('')}</div>`:'<h2>Журнал действий с жителями</h2>')+
+    table(heads[tab],rows.map(history))+
+    '<div class="row"><button data-step="-25" '+(!offset?'disabled':'')+'>← Назад</button>Страница '+(offset/25+1)+'<button data-step="25" '+(!more?'disabled':'')+'>Далее →</button></div>'
+  card.querySelectorAll('[data-action]').forEach(b=>{if(beta)b.remove();else b.onclick=()=>manage(u,b.dataset.action)})
+ }
+ function manage(u,action){
+  const dialog=document.createElement('dialog')
+  dialog.innerHTML=`<form><h2>${labels[action]}</h2><p>${esc(u.email)}</p>
+   ${action==='block'?'<label>Срок<select name="days"><option value="1">1 день</option><option value="7">7 дней</option><option value="30">30 дней</option><option value="-1">Бессрочно</option></select></label><p>Все сеансы будут завершены.</p>':''}
+   ${action==='adjust'?'<label>Изменение в баллах (сейчас '+u.trust+')<input required type="number" name="delta" min="'+(-u.trust)+'" max="'+(100-u.trust)+'" placeholder="Например, −5 или 3"></label>':''}
+   <label>Причина<input name="reason" required maxlength="400" pattern=".*\\S.*" autocomplete="off"></label>
+   <p role="alert" class="error"></p><div class="row"><button type="button">Отмена</button><button class="primary">Подтвердить</button></div></form>`
+  document.body.append(dialog)
+  dialog.onclose=()=>dialog.remove()
+  dialog.querySelector('button').onclick=()=>dialog.close()
+  dialog.querySelector('form').onsubmit=async e=>{
+   e.preventDefault()
+   const data=Object.fromEntries(new FormData(e.target))
+   const save=dialog.querySelector('.primary')
+   save.disabled=true
+   try{
+    await api('residents',{uid:u.uid,version:u.version,action,reason:data.reason,days:Number(data.days),delta:Number(data.delta)})
+    dialog.close();toast('Изменения сохранены');load()
+   }catch(err){dialog.querySelector('.error').textContent=err.message;save.disabled=false}
+  }
+  dialog.showModal()
+ }
+ el.onclick=e=>{
+  const b=e.target.closest('button')
+  if(!b)return
+  const d=b.dataset
+  if(d.person)open(d.person,'reports')
+  if('back' in d)open('','reports')
+  if(d.tab)open(uid,d.tab)
+  if(d.step){offset+=Number(d.step);load()}
+ }
+ async function load(){
+  const ticket=++seq
+  const showCard=!!uid||tab==='audit'
+  error.textContent=''
+  try{
+   const data=await api('residents'+(showCard?'?'+new URLSearchParams({uid,tab,offset}):''))
+   if(!el.isConnected||ticket!==seq)return
+   now=data.now
+   directory.hidden=stats.hidden=showCard
+   card.hidden=!showCard
+   if(showCard)detail(data)
+   else{
+    users=data.users
+    stats.innerHTML=metrics.map(([title,test])=>'<div class="card pad">'+title+'<strong>'+users.filter(test).length+'</strong></div>').join('')
+    list()
+   }
+  }catch(err){if(ticket===seq)error.textContent=err.message}
+ }
+ root.refreshResidents=load
+ load()
+}

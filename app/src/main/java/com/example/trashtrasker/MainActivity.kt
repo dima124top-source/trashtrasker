@@ -4,8 +4,8 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.example.trashtrasker.api.*
+import android.widget.*
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import com.example.trashtrasker.databinding.ActivityMainBinding
@@ -21,7 +21,11 @@ class MainActivity : AppCompatActivity() {
     // Ссылки на созданные модули-менеджеры
     private var mapManager: MapManager? = null
     private var socketManager: SocketManager? = null
-    private var authManager: GoogleAuthManager? = null
+    private val api by lazy { RetrofitClient.getApiService(this) }
+    private val tokens by lazy { TokenManager(this) }
+    var email = ""
+        private set
+    private var dialog: androidx.appcompat.app.AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,47 +41,138 @@ class MainActivity : AppCompatActivity() {
         }
         binding.mapView.onCreate(savedInstanceState)
 
-        val tokens = TokenManager(this)
-        if (tokens.getToken().isNullOrBlank()) connect(tokens) else startAppLogic(savedInstanceState == null)
+        if (tokens.getToken()?.startsWith("tt_") == true) {
+            checkSession(savedInstanceState == null)
+        } else {
+            tokens.clearToken()
+            connect()
+        }
     }
 
-    private fun connect(tokens: TokenManager) {
-        val input = android.widget.EditText(this).apply {
-            hint = "Ключ телефона"
+    private fun checkSession(first: Boolean) {
+        lifecycleScope.launch {
+            val response = try { api.account() } catch (_: java.io.IOException) { null }
+            val account = response?.body()
+            when {
+                account != null -> {
+                    email = account.email
+                    startAppLogic(first)
+                }
+                response?.code() == 401 -> {
+                    tokens.clearToken()
+                    connect()
+                }
+                else -> dialog = androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Не удалось проверить вход. Проверьте подключение к серверу.")
+                    .setPositiveButton("Повторить") { _, _ -> checkSession(first) }
+                    .setNegativeButton("Закрыть") { _, _ -> finish() }
+                    .setCancelable(false).show()
+            }
+        }
+    }
+
+    private fun connect() {
+        val address = EditText(this).apply {
+            hint = "Электронная почта"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setSingleLine()
+        }
+        val password = EditText(this).apply {
+            hint = "Пароль (10–128 символов)"
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
             isSaveEnabled = false
         }
-        val popup = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Подключение к ригу")
-            .setMessage("Введите ключ телефона. Пароль сайта здесь не нужен.")
-            .setView(input).setCancelable(false)
-            .setPositiveButton("Подключить", null)
-            .setNegativeButton("Выйти") { _, _ -> finish() }.show()
-        val button = popup.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
-        button.setOnClickListener {
-            val key = input.text.toString().trim()
-            if (!Regex("[A-Za-z0-9_-]{22,64}").matches(key)) {
-                input.error = "Проверьте ключ телефона"
-                return@setOnClickListener
-            }
-            button.isEnabled = false
-            lifecycleScope.launch {
-                val status = withContext(Dispatchers.IO) {
-                    try {
-                        val request = okhttp3.Request.Builder().url(BuildConfig.SERVER_URL + "health")
-                            .header("Authorization", "Bearer $key").build()
-                        okhttp3.OkHttpClient.Builder().followRedirects(false).build()
-                            .newCall(request).execute().use { it.code }
-                    } catch (_: java.io.IOException) { 0 }
-                }
-                button.isEnabled = true
-                if (status == 200) {
-                    tokens.saveToken(key)
-                    popup.dismiss()
-                    startAppLogic(true)
-                } else input.error = if (status == 401) "Неверный ключ" else if (BuildConfig.SERVER_URL.startsWith("https")) "Проверьте домашний Wi-Fi и адрес рига" else "Проверьте USB и SSH-туннель"
+        val error = TextView(this).apply { setTextColor(0xffb3261e.toInt()) }
+        val submit = Button(this).apply { text = "Войти" }
+        val toggle = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            text = "Создать аккаунт"
+        }
+        val recover = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            text = "Забыли пароль?"
+            setOnClickListener {
+                val mail = address.text.toString().trim()
+                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches())
+                    address.error = "Введите почту для восстановления"
+                else emailDialog(mail, false) { password.setText(""); error.text = "Пароль изменён. Войдите снова." }
             }
         }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+            listOf(address, password, error, submit, toggle, recover).forEach { addView(it, -1, -2) }
+        }
+        val popup = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Вход в TrashTracker")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setOnCancelListener { finish() }.show()
+        dialog = popup
+        var signup = false
+        toggle.setOnClickListener {
+            signup = !signup
+            recover.visibility = if (signup) android.view.View.GONE else android.view.View.VISIBLE
+            popup.setTitle(if (signup) "Регистрация" else "Вход в TrashTracker")
+            submit.text = if (signup) "Зарегистрироваться" else "Войти"
+            toggle.text = if (signup) "Уже есть аккаунт" else "Создать аккаунт"
+            error.text = ""
+        }
+        submit.setOnClickListener {
+            val data = Credentials(address.text.toString().trim(), password.text.toString())
+            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(data.email).matches()) {
+                address.error = "Проверьте адрес почты"
+                return@setOnClickListener
+            }
+            if (data.password.length !in 10..128 || data.password.isBlank()) {
+                password.error = "Введите от 10 до 128 символов"
+                return@setOnClickListener
+            }
+            submit.isEnabled = false
+            toggle.isEnabled = false
+            error.text = "Подключение…"
+            lifecycleScope.launch {
+                val response = try {
+                    if (signup) api.register(data) else api.login(data)
+                } catch (_: java.io.IOException) { null }
+                if (!popup.isShowing) return@launch
+                val session = response?.body()
+                if (session != null) {
+                    tokens.saveToken(session.token)
+                    email = session.email
+                    popup.dismiss()
+                    startAppLogic(true)
+                    if (signup) emailDialog(email,true) {
+                        Toast.makeText(this@MainActivity,"Почта подтверждена",Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    submit.isEnabled = true
+                    toggle.isEnabled = true
+                    error.text = when (response?.code()) {
+                        400 -> "Проверьте почту и пароль"
+                        401 -> "Неверная почта или пароль"
+                        409 -> "Почта уже зарегистрирована. Выберите вход."
+                        403 -> "Аккаунт заблокирован администратором"
+                        429 -> "Слишком много попыток. Повторите через минуту."
+                        else -> "Не удалось подключиться. Проверьте сервер и соединение."
+                    }
+                }
+            }
+        }
+    }
+
+    fun logout(button: Button) {
+        button.isEnabled = false
+        lifecycleScope.launch {
+            val ok = try { api.logout().isSuccessful } catch (_: java.io.IOException) { false }
+            tokens.clearToken()
+            if (!ok) Toast.makeText(this@MainActivity, "Выход только на устройстве. Сервер недоступен.", Toast.LENGTH_LONG).show()
+            recreate()
+        }
+    }
+
+    override fun onDestroy() {
+        dialog?.dismiss()
+        super.onDestroy()
     }
 
     private fun startAppLogic(firstLaunch: Boolean) {

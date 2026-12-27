@@ -11,7 +11,7 @@ import org.maplibre.geojson.Point
 
 class SitePins(context:Context, attrs:AttributeSet):View(context,attrs) {
     private data class Site(val feature:Feature, val coordinate:LatLng, val key:Int)
-    private val icons = mutableMapOf<Int,Bitmap>()
+    private val icons = mutableMapOf<Pair<Int,String>,Bitmap>()
     private val drawn = mutableListOf<Pair<RectF,Feature>>()
     private var sites = emptyList<Site>()
     var controller: MapLibreMap? = null
@@ -28,7 +28,8 @@ class SitePins(context:Context, attrs:AttributeSet):View(context,attrs) {
         val projection = controller?.projection ?: return
         for (site in sites) {
             val p = projection.toScreenLocation(site.coordinate)
-            val icon = icons.getOrPut(site.key) { pin(site.key,resources.displayMetrics.density) }
+            val status = if (site.feature.hasProperty("confidence")) site.feature.getStringProperty("confidence") else ""
+            val icon = icons.getOrPut(site.key to status) { pin(site.key,resources.displayMetrics.density,status) }
             val left = p.x - icon.width/2f
             val top = p.y - icon.height
             val bounds = RectF(left,top,left+icon.width,p.y)

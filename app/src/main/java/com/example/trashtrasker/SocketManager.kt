@@ -21,7 +21,10 @@ class SocketManager(
             Log.d("DEBUG_SOCKET", "Начинаю настройку сокета...")
             val key = TokenManager(activity).getToken() ?: return
             val opts = IO.Options().apply {
-                extraHeaders = mapOf("Authorization" to listOf("Bearer $key"))
+                extraHeaders = buildMap {
+                    put("Authorization", listOf("Bearer $key"))
+                    if (BuildConfig.BETA_KEY.isNotEmpty()) put("X-Tracker-Test", listOf(BuildConfig.BETA_KEY))
+                }
                 forceNew = true
                 reconnection = true
             }

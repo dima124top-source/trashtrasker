@@ -12,8 +12,9 @@ test('counts, distance, stale edits and persistence', async t => {
   fs.writeFileSync(file, JSON.stringify([{id:1, lat:58, lon:97, total_capacity:20, fuel_count:7}]));
   const server = createTracker(file,[key]);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => {
-    server.close();
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    fs.unlinkSync(file+".sqlite");
     fs.unlinkSync(file);
     fs.rmdirSync(dir);
   });
@@ -36,7 +37,7 @@ test('counts, distance, stale edits and persistence', async t => {
   assert.equal(await post({}), 204);
   assert.equal(await post({fuel_count:10}), 409);
   assert.equal(await count(), 8);
-  assert.equal(JSON.parse(fs.readFileSync(file))[0].fuel_count, 8);
+  assert.equal(await count(), 8);
   assert.equal(await post({previous_count:8, fuel_count:20}), 204);
   assert.equal(await post({previous_count:20, fuel_count:0}), 204);
 });
@@ -50,8 +51,9 @@ test('site creation, edit, duplicate, missing, restart and restore', async t => 
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   }
   await start();
-  t.after(() => {
-    server.close();
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    fs.unlinkSync(file+".sqlite");
     if (fs.existsSync(file)) fs.unlinkSync(file);
     fs.rmdirSync(dir);
   });
@@ -94,10 +96,224 @@ test('credential rotation preserves records and revokes the previous device', as
   assert.throws(()=>createTracker(file,[]));
   const server = createTracker(file,[key,replacement]);
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  t.after(()=>{server.close();fs.unlinkSync(file);fs.rmdirSync(dir)});
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    fs.unlinkSync(file+".sqlite");fs.unlinkSync(file);fs.rmdirSync(dir)});
   const url='http://127.0.0.1:'+server.address().port+'/get_points';
   const read=(k)=>fetch(url,{headers:{Authorization:'Bearer '+k}});
   assert.equal((await read(current)).status,401);
   for(const k of [key,replacement]) assert.deepEqual(await (await read(k)).json(),sample);
   assert.equal((await request(url,{headers:{Origin:'https://example.org'}})).status,401);
+});
+
+test('email registration, password login and revocation', async t => {
+  const dir = fs.mkdtempSync(join(require('node:os').tmpdir(), 'tracker-auth-'));
+  const file = join(dir, 'points.json');
+  const server = createTracker(file,[key]);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    fs.unlinkSync(file+".sqlite");
+    fs.rmSync(file+'.accounts',{force:true});
+    fs.rmdirSync(dir);
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const post = (action,password='sample password') => fetch(base+'/api/auth/'+action,{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({email:action==='register'?' Test@Example.org ':'test@example.org',password})
+  });
+  assert.equal((await post('register','short')).status,400);
+  const {token,email} = await (await post('register')).json();
+  assert.equal(email,'test@example.org');
+  assert.equal((await post('register')).status,409);
+  assert.equal((await post('login','wrong password')).status,401);
+  assert.equal((await post('login')).status,200);
+  const headers = {Authorization:'Bearer '+token};
+  assert.equal((await fetch(base+'/get_points',{headers})).status,200);
+  assert.equal((await fetch(base+'/api/auth/me',{headers})).status,200);
+  const saved = fs.readFileSync(file+'.sqlite','latin1');
+  assert.ok(!saved.includes(token) && !saved.includes('sample password'));
+  assert.equal((await fetch(base+'/api/auth/logout',{method:'POST',headers})).status,204);
+  assert.equal((await fetch(base+'/get_points',{headers})).status,401);
+});
+
+test('legacy migration, profile, reports, restart and mail', async t=>{
+  const file=join(fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-db-')),'points.json');
+  const email='test@example.org', token='tt_'+key;
+  const hash=require('node:crypto').createHash('sha256').update(token).digest('hex');
+  fs.writeFileSync(file,JSON.stringify([{id:1,lat:58,lon:97,total_capacity:5,fuel_count:1}]));
+  fs.writeFileSync(file+'.accounts',JSON.stringify([{email,salt:'abc',hash:'00'.repeat(64),
+    sessions:[{hash,until:Date.now()+600000}]}]));
+  let server, code;
+  async function start(){
+    server=createTracker(file,[key],{ready:()=>true,send:async(to,kind,value)=>{
+      assert.equal(to,email);
+      code=value;
+    }});
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  }
+  const stop=()=>new Promise(resolve=>server.close(resolve));
+  await start();
+  t.after(async()=>{
+    await stop();
+    for(const suffix of ['', '.accounts','.sqlite']) fs.unlinkSync(file+suffix);
+    fs.rmdirSync(require('node:path').dirname(file));
+  });
+  const api=(path,data,access=token)=>fetch('http://127.0.0.1:'+server.address().port+'/'+path,{
+    method:data?'POST':'GET',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+    body:JSON.stringify(data)
+  });
+  assert.equal((await api('api/profile',{name:'Дима',avatar:3})).status,204);
+  const report=fuel_count=>api('update_fuel',{id:1,user_lat:58,user_lon:97,fuel_count});
+  for(const count of [2,2,4]) assert.equal((await report(count)).status,204);
+  assert.equal((await report(8)).status,400);
+  await stop();
+  await start();
+  const p=await (await api('api/profile')).json();
+  assert.deepEqual([p.name,p.avatar,p.total,p.rating],['Дима',3,2,1]);
+  assert.deepEqual(p.history.map(h=>[h.beforeCount,h.afterCount]),[[2,4],[1,2]]);
+  assert.equal((await (await api('get_points')).json())[0].fuel_count,4);
+  assert.equal(p.trust,30);
+  const password='new-example-pass';
+  const other=await (await api('api/auth/register',{email:'b@example.org',password})).json();
+  assert.equal((await (await api('api/profile',undefined,other.token)).json()).total,0);
+  const confirm=()=>api('update_fuel',{id:1,user_lat:58,user_lon:97,fuel_count:4},other.token);
+  assert.equal((await confirm()).status,204);
+  assert.equal((await confirm()).status,204);
+  const status=(await (await api('get_points')).json())[0];
+  assert.deepEqual([status.confidence,status.support,status.ownCount],['high',2,4]);
+  assert.equal((await (await api('api/profile',undefined,other.token)).json()).total,1);
+  assert.equal((await (await api('api/profile')).json()).trust,32);
+  const db=new (require('node:sqlite').DatabaseSync)(file+'.sqlite');
+  try {
+    const verify={purpose:'verify',email};
+    assert.equal((await api('api/auth/code',verify)).status,204);
+    db.exec('UPDATE codes SET expires=0');
+    assert.equal((await api('api/auth/confirm',{...verify,code})).status,400);
+    assert.equal((await api('api/auth/code',verify)).status,204);
+    for(let i=0;i<5;i++)assert.equal((await api('api/auth/confirm',{...verify,code:'000000'})).status,400);
+    assert.equal((await api('api/auth/confirm',{...verify,code})).status,400);
+    db.exec('UPDATE codes SET expires=0');
+  } finally { db.close(); }
+  for(const purpose of ['verify','reset']){
+    const access=purpose==='verify'?token:'';
+    assert.equal((await api('api/auth/code',{purpose,email},access)).status,204);
+    if(purpose==='verify') {
+      assert.equal((await api('api/auth/code',{purpose,email},access)).status,429);
+      assert.equal((await api('api/auth/code',{purpose,email},'')).status,401);
+    }
+    const data={purpose,email,password,code};
+    assert.equal((await api('api/auth/confirm',{...data,code:'000000'},access)).status,400);
+    assert.equal((await api('api/auth/confirm',data,access)).status,204);
+    assert.equal((await api('api/auth/confirm',data,access)).status,400);
+    if(purpose==='verify') {
+      assert.equal((await (await api('api/profile')).json()).verified,true);
+      assert.equal((await api('api/auth/code',{purpose,email},access)).status,409);
+    }
+  }
+  assert.equal((await api('api/profile')).status,401);
+  const login=await (await api('api/auth/login',{email,password})).json();
+  assert.equal((await (await api('api/profile',undefined,login.token)).json()).trust,35);
+});
+
+test('trust weights and disagreement',()=>{
+  const {weight,consensus}=require('./trust');
+  assert.deepEqual([0,20,40,60,80,100].map(weight),[2,5,10,15,20,20]);
+  const vote=(afterCount,score)=>({afterCount,weight:weight(score)});
+  assert.deepEqual(consensus([vote(1,30),vote(4,62),vote(4,75)],1),
+    {fuel_count:4,support:2,confidence:'high'});
+  assert.equal(consensus([vote(1,30),vote(4,30)],4).confidence,'conflict');
+  assert.equal(consensus([vote(1,80),vote(4,30),vote(4,30)],4).fuel_count,1);
+});
+
+test('trust persistence, anti-spam, expiry and operator decisions',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-trust-'));
+  const file=join(dir,'points.json');
+  const server=new (require('node:events').EventEmitter)();
+  const {db,transaction}=require('./database')(file,server);
+  const trust=require('./trust');
+  t.after(()=>{server.emit('close');fs.unlinkSync(file+'.sqlite');fs.rmdirSync(dir)});
+  const now=Date.now();
+  const point={id:1,fuel_count:2};
+  const score=email=>db.prepare('SELECT trust FROM users WHERE email=?').get(email).trust;
+  for(const email of ['a','b','c','d','e','f','g']){
+    db.prepare("INSERT INTO users(email,salt,hash,sessions) VALUES(?,'s','h','[]')").run(email);
+  }
+  const vote=(email,count,site=1)=>trust.record(db,email,{...point,id:site},count,now);
+  vote('a',2);
+  assert.equal(trust.check(db,'a',1,2,now),204);
+  assert.equal(trust.inspect(db,point,now).confidence,'pending');
+  vote('a',3);
+  assert.equal(score('a'),30);
+  vote('b',3);
+  assert.equal(score('a'),32);
+  assert.equal(score('b'),32);
+  trust.record(db,'c',point,1,now+1000);
+  const disputed=trust.inspect(db,point,now+1000);
+  assert.equal(disputed.updatedAt,now);
+  assert.equal(disputed.validUntil,now+1800000);
+  assert.equal(trust.inspect(db,point,now+1800000).confidence,'pending');
+  assert.equal(score('c'),30);
+  assert.equal(trust.inspect(db,point,now+1000).support,2);
+  assert.equal(trust.inspect(db,point,now+1801000).confidence,'stale');
+  vote('a',3,2);vote('b',3,2);
+  assert.equal(score('a'),32);
+  for(const [i,user] of ['c','d','e','f','g'].entries()){
+    vote('a',2,i+3);
+    vote(user,2,i+3);
+  }
+  assert.equal(score('a'),40);
+  assert.equal(trust.check(db,'a',1,1,now),429);
+  assert.equal(db.prepare('SELECT count(*) n FROM flags').get().n,1);
+  transaction(()=>trust.review(db,1,'staff'));
+  assert.equal(score('a'),45);
+  assert.throws(()=>transaction(()=>trust.review(db,1,'staff')));
+  transaction(()=>trust.review(db,2,'false_report'));
+  transaction(()=>trust.review(db,3,'abuse'));
+  assert.equal(score('a'),40);
+  assert.equal(score('b'),12);
+});
+
+test('Russian verification email and secure SMTP settings', async()=>{
+  const mail=require('./mail');
+  const smtp=mail.transport({host:'smtp.yandex.ru',port:465,user:'sender@yandex.ru',password:'mock'});
+  assert.equal(smtp.options.secure,true);
+  const data=mail.message('resident@example.org','verify','123456');
+  assert.match(data.text,/123456/);
+  assert.match(data.subject,/Подтверждение почты/);
+  assert.throws(()=>mail.message('a@example.org,b@example.org','verify','123456'));
+  const out=await require('nodemailer').createTransport({streamTransport:true,buffer:true}).sendMail({
+    ...data,from:'sender@yandex.ru'
+  });
+  assert.deepEqual(out.envelope.to,['resident@example.org']);
+  assert.ok(out.message.length>100);
+});
+
+test('rejection restores baseline, keeps history and survives restart and expiry',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-review-'));
+  const file=join(dir,'points.json');
+  const open=require('./database');
+  const trust=require('./trust');
+  const server=new (require('node:events').EventEmitter)();
+  t.after(()=>{server.emit('close');fs.unlinkSync(file+'.sqlite');fs.rmdirSync(dir)});
+  const store=open(file,server);
+  const {db}=store;
+  db.prepare("INSERT INTO users(email,salt,hash,sessions) VALUES('a','s','h','[]')").run();
+  const point={id:1,fuel_count:1,total_capacity:5};
+  store.commit([{...point}],'a',point,4);
+  store.commit([{...point}],'a',{...point,fuel_count:4},5);
+  for (const id of [2,1]) store.transaction(()=>trust.review(db,id,'false_report'));
+  server.emit('close');
+  const reopened=open(file,server).db;
+  const [saved]=JSON.parse(reopened.prepare('SELECT points FROM tracker').get().points);
+  assert.equal(saved.fuel_count,1);
+  assert.equal(reopened.prepare("SELECT count(*) n FROM reports WHERE verdict='false_report' AND score=0 AND active=0").get().n,2);
+  const status=trust.inspect(reopened,saved,Date.now()+86400000);
+  assert.deepEqual([status.fuel_count,status.updatedAt,status.support],[1,0,0]);
+});
+
+test('weighted minority cannot establish high confidence',()=>{
+  const {consensus}=require('./trust');
+  const rows=[1,1,1,4,4].map(afterCount=>({afterCount,weight:afterCount===4?20:5}));
+  assert.equal(consensus(rows,1).confidence,'conflict');
 });
