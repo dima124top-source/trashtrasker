@@ -77,7 +77,7 @@ interface MapApiService {
 
     // 3. Ваши текущие методы загрузки точек и обновления бака
     @GET("get_points")
-    suspend fun getPoints(): List<MapPoint>
+    suspend fun getPoints(@retrofit2.http.Query("id") id: Int? = null): List<MapPoint>
 
     @POST("update_fuel")
     suspend fun updateFuelStatus(@Body data: UpdateFuelRequest): Response<Void>

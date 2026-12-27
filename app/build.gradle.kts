@@ -13,7 +13,50 @@ if (betaUrl != null) {
 val useLan = betaUrl == null && file("src/lan/res/raw/rig.crt").isFile && !providers.gradleProperty("usbOnly").isPresent
 val trackerUrl = betaUrl ?: if (useLan) "https://192.168.31.138:8443/" else "http://127.0.0.1:15052/"
 
+// Reuse the panel's local OSM geometry when the online style cannot load.
+val offlineAssets = layout.buildDirectory.dir("generated/offlineMap")
+val generateTownStyle by tasks.registering {
+    val townFile = rootProject.file("admin/public/town.json")
+    val styleFile = offlineAssets.map { it.file("town-style.json") }
+    inputs.file(townFile)
+    outputs.file(styleFile)
+    doLast {
+        val town = groovy.json.JsonSlurper().parse(townFile) as Map<*, *>
+        val sources = mutableMapOf<String, Any>()
+        val layers = mutableListOf<Map<String, Any>>()
+        layers.add(mapOf("id" to "land", "type" to "background", "paint" to mapOf("background-color" to "#e6f1db")))
+        fun layer(key: String, color: String, width: Double? = null) {
+            val paths = if (key == "river") listOf(town[key]) else town[key] as List<*>
+            val shapes = paths.mapNotNull { path ->
+                val coords = (path as List<*>).map { (it as List<*>).reversed() }.toMutableList()
+                if (width != null) return@mapNotNull coords.takeIf { it.size >= 2 }
+                if (coords.size < 3) return@mapNotNull null
+                if (coords.first() != coords.last()) coords.add(coords.first())
+                listOf(coords)
+            }
+            val geometry = mapOf("type" to if (width == null) "MultiPolygon" else "MultiLineString", "coordinates" to shapes)
+            sources[key] = mapOf("type" to "geojson", "data" to mapOf("type" to "Feature", "properties" to emptyMap<String,String>(), "geometry" to geometry))
+            val paint = if (width == null) mapOf("fill-color" to color) else mapOf("line-color" to color, "line-width" to width)
+            layers.add(mapOf("id" to key, "source" to key, "type" to if (width == null) "fill" else "line",
+                "minzoom" to if (key == "houses") 14 else 0, "paint" to paint))
+        }
+        layer("green","#cce6bc")
+        layer("blocks","#f4f0e7")
+        layer("river","#95cef2")
+        layer("islands","#cee6b7")
+        layer("streets","#ffffff",2.5)
+        layer("roads","#e6b962",4.0)
+        layer("houses","#d4cfc2")
+        styleFile.get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(groovy.json.JsonOutput.toJson(mapOf("version" to 8,"sources" to sources,"layers" to layers)))
+        }
+    }
+}
+
 android {
+    sourceSets.getByName("main").assets.srcDir(offlineAssets.get().asFile)
+    tasks.named("preBuild").configure { dependsOn(generateTownStyle) }
     if (betaUrl != null) buildTypes.getByName("debug").applicationIdSuffix = ".beta"
     if (useLan) sourceSets.getByName("debug").res.srcDir("src/lan/res")
     namespace = "com.example.trashtrasker"

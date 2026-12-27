@@ -76,6 +76,13 @@ test('site creation, edit, duplicate, missing, restart and restore', async t => 
   assert.equal(await post({...edited, missing:true}),204);
   assert.equal(await post({id:edited.id, user_lat:item.lat, user_lon:item.lon, fuel_count:3}, '/update_fuel'),409);
   assert.equal(await post({...item, lon:97.46, missing:true, total_capacity:0, fuel_count:0}),204);
+  for (const endpoint of ['get_points','admin/trust/dispatch']) {
+    const selected=await request(url()+'/'+endpoint+'?id=2');
+    assert.deepEqual((await selected.json()).map(p=>p.id),[2]);
+    assert.equal((await request(url()+'/'+endpoint+'?id=999')).status,404);
+    assert.equal((await request(url()+'/'+endpoint+'?id=1&id=2')).status,400);
+    assert.equal((await fetch(url()+'/'+endpoint+'?id=2')).status,401);
+  }
   await new Promise(resolve => server.close(resolve));
   await start();
   const [missing, unknown] = await read();
@@ -181,6 +188,11 @@ test('legacy migration, profile, reports, restart and mail', async t=>{
   assert.equal(p.trustWeight,1);
   const password='new-example-pass';
   const other=await (await api('api/auth/register',{email:'b@example.org',password})).json();
+  const mine=(await (await api('get_points?id=1')).json())[0];
+  const theirs=(await (await api('get_points?id=1',undefined,other.token)).json())[0];
+  assert.equal(mine.ownCount,4);
+  assert.equal(theirs.ownCount,undefined);
+  assert.equal(mine.nextChangeAt,mine.updatedAt+1800000);
   assert.equal((await (await api('api/profile',undefined,other.token)).json()).total,0);
   const confirm=()=>api('update_fuel',{id:1,user_lat:58,user_lon:97,fuel_count:4},other.token);
   assert.equal((await confirm()).status,204);

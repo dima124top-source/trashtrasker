@@ -36,41 +36,74 @@ const events = new Set()
 let {points=[],history=[]} = read('state.json',{})
 let online = false
 let last = null
-let running
-function siteSnapshot({confidence,support,updatedAt,validUntil,freshnessPercent,report_count,last_report_at,...site}){
+let running, lastFull=0, sequence=0
+const pending=new Set()
+function siteSnapshot({confidence,support,updatedAt,validUntil,nextChangeAt,freshnessPercent,report_count,last_report_at,...site}){
   return JSON.stringify(site)
 }
-async function sync(){
-  if(running) return running
-  running=(async()=>{
-    const was=online
-    let changed=false
-    try {
-      const response=await fetch(rig+'/admin/trust/dispatch',{headers,redirect:'error',signal:AbortSignal.timeout(5000)})
-      if(!response.ok) throw Error()
-      const next=await response.json()
-      if(!Array.isArray(next)) throw Error()
-      changed=JSON.stringify(points)!==JSON.stringify(next)
-      if(changed){
-        const previous=new Map(points.map(p=>[p.id,siteSnapshot(p)]))
-        const records=next.filter(p=>siteSnapshot(p)!==previous.get(p.id))
-          .map(p=>({...p,time:Date.now(),action:!points.length?'Загрузка':p.missing?'Отсутствует':points.some(q=>q.id===p.id)?'Изменение':'Добавление'}))
-        const log=[...records,...history].slice(0,1000)
-        write('state.json',{points:next,history:log})
-        points=next
-        history=log
-      }
-      online=true
-      last=Date.now()
-    }catch{online=false}
-    if(changed || was!==online) for(const res of events) res.write('data: sync\n\n')
+function publish(delta){
+  for(const res of events){
+    const session=sessions.get(res.req.token)
+    if(!session||session.expires<Date.now()){res.end();continue}
+    res.write('data: '+(delta?JSON.stringify(delta):'sync')+'\n\n')
+  }
+}
+async function pull(id){
+  const was=online
+  let changed=false,delta=null
+  try {
+    const suffix=id?'?id='+id:''
+    const response=await fetch(rig+'/admin/trust/dispatch'+suffix,{headers,redirect:'error',signal:AbortSignal.timeout(5000)})
+    if(!response.ok)throw Error()
+    const received=await response.json()
+    if(!Array.isArray(received))throw Error()
+    const single=id && received.length===1 && received[0].id===id
+    const previous=new Map(points.map(p=>[p.id,p]))
+    let next=received
+    if(single){
+      if((previous.get(id)?.revision??0)>(received[0].revision??0))return
+      previous.set(id,received[0])
+      next=[...previous.values()]
+    }else lastFull=Date.now()
+    changed=JSON.stringify(points)!==JSON.stringify(next)
+    if(changed){
+      const before=new Map(points.map(p=>[p.id,siteSnapshot(p)]))
+      const records=received.filter(p=>siteSnapshot(p)!==before.get(p.id))
+        .map(p=>({...p,time:Date.now(),action:!points.length?'Загрузка':p.missing?'Отсутствует':before.has(p.id)?'Изменение':'Добавление'}))
+      const log=[...records,...history].slice(0,1000)
+      write('state.json',{points:next,history:log})
+      points=next
+      history=log
+      sequence++
+      if(single)delta={sequence,point:received[0],records}
+    }
+    online=true
+    last=Date.now()
+  }catch{online=false}
+  if(changed || was!==online)publish(delta&&online&&was?{...delta,last}:null)
+}
+function sync(id){
+  if(!Number.isSafeInteger(id)||id<=0||!online||pending.size>=24){
+    pending.clear()
+    pending.add(null)
+  }else if(!pending.has(null))pending.add(id)
+  if(!running)running=(async()=>{
+    while(pending.size){
+      const next=pending.values().next().value
+      pending.delete(next)
+      await pull(next)
+    }
   })().finally(()=>{running=null})
   return running
 }
 const socket=io(rig,{extraHeaders:headers,transports:['websocket','polling']})
-socket.on('points_updated',()=>setTimeout(sync,150))
-socket.on('connect',sync)
-setInterval(sync,15000)
+socket.on('points_updated',event=>sync(event?.id))
+socket.on('connect',()=>sync())
+socket.on('disconnect',()=>{online=false;publish(null)})
+setInterval(()=>{
+  if(!online||!socket.connected||Date.now()-lastFull>=300000)return sync()
+  for(const p of points)if(p.nextChangeAt && p.nextChangeAt<=Date.now())sync(p.id)
+},15000)
 sync()
 app.use((req,res,next)=>{
   if(!['localhost:'+port,'127.0.0.1:'+port].includes(req.headers.host))return res.sendStatus(403)
@@ -140,7 +173,7 @@ app.use('/api/beta',(req,res,next)=>{
 })
 app.get('/api/state',async(req,res)=>{
   if(req.query.refresh)await sync()
-  res.json({points,history,online,last,name:req.user,betaAvailable:req.user==='admin'&&fs.existsSync(betaFile),users:req.user==='admin'?users.map(u=>u.name):[req.user]})
+  res.json({points,history,online,last,sequence,name:req.user,betaAvailable:req.user==='admin'&&fs.existsSync(betaFile),users:req.user==='admin'?users.map(u=>u.name):[req.user]})
 })
 app.post('/api/account',(req,res)=>{
   const {name,key,remove}=req.body
@@ -170,15 +203,14 @@ app.all(['/api/trust','/api/residents','/api/collection','/api/aging'],async(req
     })
     if(!r.ok)return res.sendStatus(r.status===401?502:r.status)
     if(!post)return res.json(await r.json())
-    await running
-    await sync()
+    await sync(Number(r.headers.get('X-Site-Id')))
     res.sendStatus(204)
   }catch{res.sendStatus(502)}
 })
 app.post('/api/site',async(req,res)=>{
   try{
     const r=await fetch(rig+'/save_site',{method:'POST',redirect:'error',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(req.body),signal:AbortSignal.timeout(6000)})
-    if(r.ok||r.status===409){await running;await sync()}
+    if(r.ok||r.status===409)await sync(Number(r.headers.get('X-Site-Id'))||req.body.id)
     res.sendStatus(r.status)
   }catch{res.sendStatus(502)}
 })

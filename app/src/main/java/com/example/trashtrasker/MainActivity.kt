@@ -44,6 +44,7 @@ class MainActivity : AppCompatActivity() {
         if (tokens.getToken()?.startsWith("tt_") == true) {
             checkSession(savedInstanceState == null)
         } else {
+            viewModel.reset()
             tokens.clearToken()
             connect()
         }
@@ -58,9 +59,14 @@ class MainActivity : AppCompatActivity() {
                     email = account.email
                     startAppLogic(first)
                 }
-                response?.code() == 401 -> {
+                response?.code() == 401 || response?.code() == 403 -> {
+                    viewModel.reset()
                     tokens.clearToken()
                     connect()
+                }
+                (response == null || response.code() >= 500) && tokens.savedAccount() != null && viewModel.restore() -> {
+                    email = tokens.savedAccount().orEmpty()
+                    startAppLogic(first)
                 }
                 else -> dialog = androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setMessage("Не удалось проверить вход. Проверьте подключение к серверу.")
@@ -164,6 +170,7 @@ class MainActivity : AppCompatActivity() {
         button.isEnabled = false
         lifecycleScope.launch {
             val ok = try { api.logout().isSuccessful } catch (_: java.io.IOException) { false }
+            viewModel.reset()
             tokens.clearToken()
             if (!ok) Toast.makeText(this@MainActivity, "Выход только на устройстве. Сервер недоступен.", Toast.LENGTH_LONG).show()
             recreate()
@@ -176,16 +183,23 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startAppLogic(firstLaunch: Boolean) {
+        tokens.rememberAccount(email)
+        viewModel.open()
+        lifecycleScope.launch {
+            viewModel.sync.collect { state ->
+                if (state.revoked && !isFinishing && !isDestroyed) {
+                    tokens.clearToken()
+                    Toast.makeText(this@MainActivity, "Войдите в аккаунт заново", Toast.LENGTH_LONG).show()
+                    recreate()
+                }
+            }
+        }
         // Инициализируем модуль Карты
         mapManager = MapManager(this, binding, viewModel, firstLaunch)
         lifecycle.addObserver(mapManager!!)
 
         // Инициализируем модуль Веб-сокетов
-        socketManager = SocketManager(this) {
-            // Коллбэк: когда из сокета ("points_updated") прилетает сигнал,
-            // мы просим карту обновить маркеры
-            mapManager?.refreshData()
-        }
+        socketManager = SocketManager(this, viewModel::onConnection, viewModel::fetchMarkers)
         lifecycle.addObserver(socketManager!!)
     }
 

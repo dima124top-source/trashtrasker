@@ -26,6 +26,13 @@
         android:text="OpenFreeMap · © OpenMapTiles · © OpenStreetMap"
         android:textColor="#004575"
         android:textSize="11sp" />
+    <TextView android:id="@+id/sync_status"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_alignParentBottom="true" android:layout_alignParentStart="true"
+        android:layout_marginStart="12dp" android:layout_marginEnd="88dp" android:layout_marginBottom="47dp"
+        android:paddingHorizontal="13dp" android:paddingVertical="9dp" android:minHeight="44dp"
+        android:gravity="center_vertical" android:elevation="3dp" android:textSize="13sp"
+        android:clickable="true" android:focusable="true" android:visibility="gone"/>
     <com.google.android.material.floatingactionbutton.FloatingActionButton
         android:id="@+id/fab_center_location"
         android:layout_width="wrap_content"

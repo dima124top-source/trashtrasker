@@ -103,6 +103,7 @@ function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
   const rows = votes(db,point.id,now,steps);
   const lifetime = steps.at(-1)[0]*MINUTE;
   const repeatAfter = steps[0][0]*MINUTE;
+  const nextChange = time => time + steps.find(([end])=>now-time<end*MINUTE)[0]*MINUTE;
   const state = {...point,cycle_id:point.cycle_id??0,last_collection_at:point.last_collection_at??null,
     last_report_at:null,report_count:rows.length,support:0,validUntil:0,updatedAt:0};
   function result(count,source,confidence,fields={}) {
@@ -118,7 +119,7 @@ function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
       const time=state.last_collection_at;
       const percent=freshness(steps,now-time);
       return result(percent?0:null,'collection',percent?'collected':'stale',{
-        updatedAt:time,validUntil:time+lifetime,freshnessPercent:percent
+        updatedAt:time,validUntil:time+lifetime,freshnessPercent:percent,nextChangeAt:percent?nextChange(time):0
       });
     }
     if (point.fuel_count!=null && point.data_source!=='resident')
@@ -132,7 +133,7 @@ function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
   return result(vote.fuel_count,'resident',vote.confidence,{
     support:vote.support,last_report_at:lastReport,updatedAt,
     freshnessPercent:freshness(steps,now-updatedAt),
-    validUntil:updatedAt+lifetime,
+    validUntil:updatedAt+lifetime,nextChangeAt:Math.min(...rows.map(r=>nextChange(r.time))),
     ownCount:rows.find(r=>r.email===email && r.time>now-repeatAfter)?.afterCount});
 }
 

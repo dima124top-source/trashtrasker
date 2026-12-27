@@ -20,7 +20,7 @@ class TokenManager(context: Context) {
 
     // Сохранить JWT токен, полученный от вашего сервера
     fun saveToken(token: String) {
-        prefs.edit().putString("JWT_TOKEN", token).apply()
+        prefs.edit().remove("offline_email").putString("JWT_TOKEN", token).apply()
     }
 
     // Получить токен для отправки в заголовках
@@ -28,8 +28,14 @@ class TokenManager(context: Context) {
         return prefs.getString("JWT_TOKEN", null)
     }
 
+    fun rememberAccount(email: String) {
+        prefs.edit().putString("offline_email", email).apply()
+    }
+
+    fun savedAccount(): String? = prefs.getString("offline_email", null)
+
     // Удалить токен (Log Out)
     fun clearToken() {
-        prefs.edit().remove("JWT_TOKEN").apply()
+        prefs.edit().remove("JWT_TOKEN").remove("offline_email").apply()
     }
 }

@@ -11,7 +11,8 @@ import java.lang.Exception
 
 class SocketManager(
     private val activity: AppCompatActivity,
-    private val onPointsUpdated: () -> Unit
+    private val onConnection: (Boolean) -> Unit,
+    private val onPointsUpdated: (Int?) -> Unit
 ) : DefaultLifecycleObserver {
 
     private lateinit var mSocket: Socket
@@ -31,14 +32,15 @@ class SocketManager(
             mSocket = IO.socket(BuildConfig.SERVER_URL, opts)
 
             mSocket.on(Socket.EVENT_CONNECT) {
-                Log.d("DEBUG_SOCKET", "УРА! Соединение установлено!")
+                activity.runOnUiThread { if (!activity.isDestroyed) onConnection(true) }
             }
 
-            mSocket.on("points_updated") {
-                activity.runOnUiThread {
-                    Log.d("DEBUG_SOCKET", "Пришло обновление из базы!")
-                    onPointsUpdated()
-                }
+            mSocket.on("points_updated") { args ->
+                val id = (args.firstOrNull() as? org.json.JSONObject)?.optInt("id")?.takeIf { it > 0 }
+                activity.runOnUiThread { if (!activity.isDestroyed) onPointsUpdated(id) }
+            }
+            mSocket.on(Socket.EVENT_DISCONNECT) {
+                activity.runOnUiThread { if (!activity.isDestroyed) onConnection(false) }
             }
 
             mSocket.on(Socket.EVENT_CONNECT_ERROR) { args ->
@@ -55,8 +57,8 @@ class SocketManager(
 
     override fun onDestroy(owner: LifecycleOwner) {
         if (::mSocket.isInitialized) {
+            mSocket.off()
             mSocket.disconnect()
-            mSocket.off("points_updated")
             Log.d("DEBUG_SOCKET", "Сокет успешно отключен")
         }
     }

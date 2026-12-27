@@ -177,7 +177,9 @@ function render(reset=false){
  $('nav').innerHTML=Object.entries(pages).slice(0,-1).filter(([id])=>!beta||!['users','trust'].includes(id)).filter(([id])=>!['users','trust','residents'].includes(id)||state.name==='admin').map(([id,[title,i]])=>'<button data-page="'+id+'">'+icon(i)+title+(id==='review'?'<small>'+unknown+'</small>':'')+'</button>').join('')
  document.querySelectorAll('aside [data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page))
  $('#user').textContent=state.name;$('#avatar').textContent=state.name[0].toUpperCase()
- $('#sync').innerHTML=icon('refresh-cw')+(beta?'Обновить':state.online?'На связи':'Нет связи')
+ const synced=state.last?new Date(state.last).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}):''
+ const connected=state.online&&!refreshFailed&&(!source||source.readyState===EventSource.OPEN)
+ $('#sync').innerHTML=icon('refresh-cw')+(beta?'Обновить':connected?'На связи':'Нет связи')+(synced?' · '+synced:'')
  $('#sync').title='Обновить данные'
  $('#add').disabled=!state.online
  const home=page==='home'
@@ -340,17 +342,25 @@ $('#add').onclick=()=>{go('map');picking=true;$('#map').style.cursor='crosshair'
 $('#close').onclick=()=>$('dialog').close()
 $('#logout').onclick=async()=>{await api('logout',{});location.assign('/')}
 $('#sync').onclick=()=>refresh(true).catch(e=>toast(e.message))
-async function refresh(force=false){
- try{
-   state=await api('state'+(force?'?refresh=1':''))
-   refreshFailed=false
- }catch(error){
-   refreshFailed=true
-   if(page==='dispatch')$('#detail').innerHTML=dispatchPanel([])
-   throw error
- }
+let readVersion=0
+function showState(){
  sites=[...state.points,...osm.filter(p=>!state.points.some(q=>dist(p,q)<1))]
  render()
+}
+async function refresh(force=false){
+ const version=++readVersion
+ try{
+   const next=await api('state'+(force?'?refresh=1':''))
+   if(version!==readVersion)return
+   state=next
+   refreshFailed=false
+ }catch(error){
+   if(version!==readVersion)return
+   refreshFailed=true
+   if(state)render()
+   throw error
+ }
+ showState()
 }
 async function apiMainState(){
  const r=await fetch('/api/state')
@@ -379,9 +389,25 @@ async function start(){
    return
  }
  source=new EventSource('/api/events')
- source.onmessage=()=>refresh().catch(e=>toast(e.message))
+ source.onmessage=event=>{
+   if(event.data!=='sync'){
+     const update=JSON.parse(event.data)
+     if(update.sequence===state.sequence+1 && state.online&&!refreshFailed){
+       readVersion++
+       const index=state.points.findIndex(p=>p.id===update.point.id)
+       if(index<0)state.points.push(update.point)
+       else state.points[index]=update.point
+       state.history=[...update.records,...state.history].slice(0,1000)
+       state.sequence=update.sequence
+       state.last=update.last
+       showState()
+       return
+     }
+   }
+   refresh().catch(e=>toast(e.message))
+ }
  source.onerror=()=>{
-   if(page==='dispatch')render()
+   render()
    if(source.readyState===EventSource.CLOSED)refresh().catch(()=>{})
  }
  source.onopen=()=>refresh().catch(e=>toast(e.message))

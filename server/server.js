@@ -77,13 +77,12 @@ function createTracker(file, keys, mailer) {
     const {id,decision}=req.body || {};
     if (!Number.isSafeInteger(id) || id<1 || !['staff','false_report','abuse'].includes(decision))
       return res.sendStatus(400);
-    const report=storage.db.prepare('SELECT verdict FROM reports WHERE id=?').get(id);
+    const report=storage.db.prepare('SELECT site,verdict FROM reports WHERE id=?').get(id);
     if (!report) return res.sendStatus(404);
     if (report.verdict!==null) return res.sendStatus(409);
     storage.transaction(()=>trust.review(storage.db,id,decision,'admin'));
     points = JSON.parse(storage.db.prepare('SELECT points FROM tracker WHERE id=1').get().points);
-    io.emit('points_updated');
-    res.sendStatus(204);
+    changedSite(res,report.site);
   });
   const snapshot = storage.db.prepare('SELECT points FROM tracker WHERE id=1').get();
   let points;
@@ -113,21 +112,29 @@ function createTracker(file, keys, mailer) {
     io.emit('points_updated');
     res.sendStatus(204);
   });
-  app.get('/admin/trust/dispatch', (req,res)=>{
+  // Socket events carry only an ID. Resolve ownCount for the authenticated reader.
+  function readPoints(req,res) {
+    const {id}=req.query;
+    if (id!==undefined && (typeof id!=='string' || !/^[1-9][0-9]{0,9}$/.test(id)))
+      return res.sendStatus(400);
+    const selected=id===undefined ? points : points.filter(p=>p.id===Number(id));
+    if (id!==undefined && !selected.length) return res.sendStatus(404);
+    const email=session(req)?.email;
     const now=Date.now(), steps=trust.aging(storage.db);
-    res.json(points.map(p=>trust.inspect(storage.db,p,now,undefined,steps)));
-  });
-  app.get('/get_points', (req,res) => {
-    const mobile = session(req);
-    const now = Date.now(), steps=trust.aging(storage.db);
-    res.json(points.map(p=>trust.inspect(storage.db,p,now,mobile?.email,steps)));
-  });
+    res.json(selected.map(p=>trust.inspect(storage.db,p,now,email,steps)));
+  }
+  app.get('/admin/trust/dispatch',readPoints);
+  app.get('/get_points',readPoints);
+
+  function changedSite(res,id) {
+    io.emit('points_updated',{id});
+    res.set('X-Site-Id',String(id)).sendStatus(204);
+  }
   if (!snapshot) storage.commit(points);
   function commit(next, res, point, count, resetSite) {
     storage.commit(next, session(res.req)?.email, point, count, resetSite);
     points = next;
-    io.emit('points_updated');
-    res.sendStatus(204);
+    changedSite(res,point?.id ?? res.req.body.id ?? next.at(-1).id);
   }
 
   // The private panel records a driver's confirmation. Residents cannot close a cycle.
@@ -140,8 +147,7 @@ function createTracker(file, keys, mailer) {
     if (before_count!==null && (!Number.isSafeInteger(before_count) ||
         before_count<0 || before_count>site.total_capacity)) return res.sendStatus(400);
     points=storage.collect(points,site,Date.now(),'admin',before_count);
-    io.emit('points_updated');
-    res.sendStatus(204);
+    changedSite(res,id);
   });
 
   app.post('/api/site-issues',(req,res)=>{

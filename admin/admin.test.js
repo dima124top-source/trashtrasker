@@ -87,6 +87,43 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   assert.equal((await fetch(base+'/admin/trust/dispatch',{headers})).status,403)
   assert.equal((await fetch(base+'/admin/trust',{headers,method:'POST',body:JSON.stringify({id:1,decision:'staff'})})).status,403)
   assert.equal((await fetch(base+'/update_fuel',{headers,method:'POST',body:JSON.stringify({id:1,user_lat:58,user_lon:97,fuel_count:1})})).status,204)
+  await t.test('panel fetches the changed site and streams only the public update',async()=>{
+    await call('state?refresh=1')
+    const requests=[]
+    const observe=req=>{if(req.url.startsWith('/admin/trust/dispatch'))requests.push(req.url)}
+    rig.prependListener('request',observe)
+    const controller=new AbortController()
+    try{
+      const stream=await fetch(origin+'/api/events',{headers:{cookie},signal:controller.signal})
+      assert.equal(stream.status,200)
+      const reader=stream.body.getReader()
+      const timeout=setTimeout(()=>controller.abort(),5000)
+      try{
+        const result=await fetch(base+'/save_site',{headers,method:'POST',
+          body:JSON.stringify({...point,lon:97.02})})
+        assert.equal(result.status,204)
+        assert.equal(result.headers.get('X-Site-Id'),'2')
+        let received=''
+        const decoder=new TextDecoder()
+        while(!received.includes('\n\n')){
+          const chunk=await reader.read()
+          assert.ok(!chunk.done)
+          received+=decoder.decode(chunk.value,{stream:true})
+        }
+        const event=JSON.parse(received.split('\n')[0].slice(6))
+        assert.equal(event.point.id,2)
+        assert.equal(event.point.ownCount,undefined)
+        assert.equal(event.points,undefined)
+        assert.ok(requests.includes('/admin/trust/dispatch?id=2'))
+        const state=await (await call('state')).json()
+        assert.deepEqual(state.points.map(p=>p.id),[1,2])
+        assert.equal(state.sequence,event.sequence)
+      }finally{clearTimeout(timeout)}
+    }finally{
+      controller.abort()
+      rig.off('request',observe)
+    }
+  })
   const issue=async(id,reason)=>(await fetch(base+'/api/site-issues',{headers,method:'POST',
     body:JSON.stringify({id,reason})})).status
   assert.equal(await issue(1,'bad'),400)

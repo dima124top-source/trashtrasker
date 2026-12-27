@@ -52,27 +52,27 @@ class MapManager(
         else showPoint(feature.getNumberProperty("site").toInt())
     }
     private fun redraw(): Unit = binding.pins.update(pages.filtered().filter { pages.visible(it) })
-    override fun onCreate(owner: LifecycleOwner) {
-        pages.setup()
-        activity.lifecycleScope.launch {
-            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (true) {
-                    kotlinx.coroutines.delay(60000)
-                    viewModel.fetchMarkers()
-                }
-            }
+    private var localStyle = false
+    private var styleLoaded = false
+    private var attached = false
+    private var styleTimeout: kotlinx.coroutines.Job? = null
+
+    private fun loadStyle(local: Boolean) {
+        val controller = map ?: return
+        localStyle = local
+        styleLoaded = false
+        styleTimeout?.cancel()
+        if (!local) styleTimeout = activity.lifecycleScope.launch {
+            kotlinx.coroutines.delay(8000)
+            if (!styleLoaded && !localStyle) loadStyle(true)
         }
-        binding.mapView.addOnDidFailLoadingMapListener { error ->
-            Log.e("TrashMap", error)
-            message("Не удалось загрузить карту")
-        }
-        binding.mapView.getMapAsync { controller ->
-            if (firstLaunch) {
-                controller.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(58.381, 97.440), 11.5))
-            }
-            controller.setStyle("https://tiles.openfreemap.org/styles/liberty") {
-                if (activity.isDestroyed) return@setStyle
-                map = controller
+        val uri = if (local) "asset://town-style.json" else "https://tiles.openfreemap.org/styles/liberty"
+        controller.setStyle(uri) {
+            if (activity.isDestroyed || localStyle != local) return@setStyle
+            styleLoaded = true
+            styleTimeout?.cancel()
+            if (!attached) {
+                attached = true
                 binding.pins.controller = controller
                 controller.addOnCameraMoveListener { binding.pins.postInvalidateOnAnimation() }
                 controller.addOnCameraIdleListener { binding.pins.invalidate() }
@@ -90,9 +90,70 @@ class MapManager(
                     }
                     hit != null
                 }
-                updateMarkers(viewModel.pointsState.value)
-                enableLocation()
             }
+            updateMarkers(viewModel.pointsState.value)
+            enableLocation()
+        }
+    }
+
+    private fun showSync(status: com.example.trashtrasker.viewmodel.MapSync) {
+        val stamp = if (status.lastSuccess == 0L) "Нет сохранённых данных" else {
+            val pattern = if (android.text.format.DateUtils.isToday(status.lastSuccess)) "HH:mm" else "dd.MM HH:mm"
+            "Обновлено " + android.text.format.DateFormat.format(pattern,status.lastSuccess)
+        }
+        val label = when {
+            status.online -> "На связи"
+            status.loading && status.lastSuccess == 0L -> "Подключаемся…"
+            else -> "Нет связи"
+        }
+        val warning = !status.online && label == "Нет связи"
+        binding.syncStatus.apply {
+            visibility = View.VISIBLE
+            text = if (status.loading && status.lastSuccess==0L) label else "$label · $stamp"
+            contentDescription = "$text. Нажмите, чтобы обновить"
+            setTextColor(if (warning) 0xff923c13.toInt() else 0xff075940.toInt())
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 16f * resources.displayMetrics.density
+                setColor(if (warning) 0xfffff1df.toInt() else 0xfff7fffb.toInt())
+            }
+        }
+    }
+
+    override fun onCreate(owner: LifecycleOwner) {
+        pages.setup()
+        binding.syncStatus.setOnClickListener {
+            viewModel.fetchMarkers()
+            if (localStyle) loadStyle(false)
+        }
+        activity.lifecycleScope.launch {
+            owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    var offline = false
+                    viewModel.sync.collect { state ->
+                        showSync(state)
+                        if (state.online && offline && localStyle) loadStyle(false)
+                        offline = !state.online
+                    }
+                }
+                while (true) {
+                    kotlinx.coroutines.delay(15000)
+                    viewModel.tick()
+                }
+            }
+        }
+        binding.mapView.addOnDidFailLoadingMapListener {
+            binding.mapView.post {
+                if (map != null && !styleLoaded && !localStyle) loadStyle(true)
+            }
+        }
+        binding.mapView.getMapAsync { controller ->
+            if (activity.isDestroyed) return@getMapAsync
+            map = controller
+            if (firstLaunch) {
+                controller.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(58.381, 97.440), 11.5))
+            }
+            val state = viewModel.sync.value
+            loadStyle(!state.online && state.lastSuccess > 0)
         }
         if (!hasLocation()) requestLocation()
         binding.fabCenterLocation.setOnClickListener {
@@ -168,9 +229,7 @@ class MapManager(
         component.isLocationComponentEnabled = true
     }
 
-    fun refreshData() = viewModel.fetchMarkers()
-
-    private val editor by lazy { SiteEditor(activity) { viewModel.fetchMarkers() } }
+    private val editor by lazy { SiteEditor(activity, viewModel::fetchMarkers) }
 
     private val osmSites by lazy {
         activity.assets.open("boguchany.geojson").bufferedReader().use {
@@ -538,12 +597,13 @@ class MapManager(
     override fun onResume(owner: LifecycleOwner) {
         binding.mapView.onResume()
         enableLocation()
-        refreshData()
+        viewModel.fetchMarkers()
     }
     override fun onPause(owner: LifecycleOwner) = binding.mapView.onPause()
     override fun onStop(owner: LifecycleOwner) = binding.mapView.onStop()
     override fun onDestroy(owner: LifecycleOwner) {
         dialog?.dismiss()
+        styleTimeout?.cancel()
         binding.pins.controller = null
         map = null
         binding.mapView.onDestroy()
@@ -562,7 +622,7 @@ class MapManager(
                     else -> message("Ошибка сохранения: ${response.code()}")
                 }
                 done(response.isSuccessful)
-                if (response.isSuccessful || response.code() == 409) viewModel.fetchMarkers()
+                if (response.isSuccessful || response.code() == 409) viewModel.fetchMarkers(id)
             } catch (e: java.io.IOException) {
                 message("Нет связи с сервером. Попробуйте ещё раз")
                 done(false)

@@ -17,6 +17,7 @@ data class MapPoint(
     val confidence: String? = null,
     val support: Int = 0,
     val freshnessPercent: Int? = null,
+    val nextChangeAt: Long = 0,
     val validUntil: Long = 0,
     val updatedAt: Long = 0,
     val ownCount: Int? = null

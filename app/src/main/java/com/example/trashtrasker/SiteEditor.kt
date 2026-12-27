@@ -10,7 +10,7 @@ import com.example.trashtrasker.api.SiteRequest
 import com.example.trashtrasker.models.MapPoint
 import kotlinx.coroutines.launch
 
-internal class SiteEditor(private val activity: AppCompatActivity, private val refresh: () -> Unit) {
+internal class SiteEditor(private val activity: AppCompatActivity, private val refresh: (Int?) -> Unit) {
     fun open(lat: Double, lon: Double, site: MapPoint? = null, osm: Boolean = false): AlertDialog {
         val pad = (activity.resources.displayMetrics.density * 22).toInt()
         val form = LinearLayout(activity).apply {
@@ -86,10 +86,10 @@ internal class SiteEditor(private val activity: AppCompatActivity, private val r
                 val result = RetrofitClient.getApiService(activity).saveSite(request)
                 if (result.isSuccessful) {
                     dialog.dismiss()
-                    refresh()
+                    refresh(result.headers()["X-Site-Id"]?.toIntOrNull() ?: request.id)
                     Toast.makeText(activity, "Площадка сохранена", Toast.LENGTH_SHORT).show()
                 } else if (result.code() == 409) {
-                    refresh()
+                    refresh(request.id)
                     status.text = "Данные изменились или точка уже есть. Откройте её заново."
                 } else if (result.code() == 404) {
                     status.text = "Обновите сервер на риге для работы с площадками."
