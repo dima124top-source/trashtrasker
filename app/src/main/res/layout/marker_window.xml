@@ -60,6 +60,9 @@
         </LinearLayout>
         <TextView android:layout_marginTop="12dp" android:id="@+id/radius" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:gravity="center" android:padding="8dp" android:textColor="#295F4C" android:background="#EAF7EF"/>
+        <Button android:id="@+id/location_action" style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textAllCaps="false" android:visibility="gone"/>
         <Button xmlns:app="http://schemas.android.com/apk/res-auto" app:cornerRadius="16dp" android:id="@+id/btn_tank_full" android:layout_width="match_parent"
             android:layout_height="56dp" android:textAllCaps="false" android:text="Сохранить"/>
         <Button android:id="@+id/problem" style="@style/Widget.MaterialComponents.Button.TextButton"

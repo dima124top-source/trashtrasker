@@ -5,6 +5,11 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.Point
 import android.location.Location
+import android.os.SystemClock
+import com.google.android.gms.location.CurrentLocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import android.util.Log
 import android.view.View
 import com.example.trashtrasker.api.SiteIssue
@@ -112,22 +117,32 @@ class MapManager(
         activity.getSystemService(android.location.LocationManager::class.java)
     )
 
-    private fun freshLocation(): Location? {
-        if (!hasLocation() || !locationEnabled()) return null
-        val component = map?.locationComponent ?: return null
-        if (!component.isLocationComponentActivated || !component.isLocationComponentEnabled) return null
-        return component.lastKnownLocation?.takeIf {
-            val age = android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos
-            it.hasAccuracy() && usableFix(age, it.accuracy)
-        }
-    }
+    private fun preciseAllowed() = ContextCompat.checkSelfPermission(activity,
+        android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-    private fun locationHint() = when {
-        !hasLocation() -> "Разрешите доступ к геопозиции"
-        !locationEnabled() -> "Включите геолокацию на устройстве"
-        ContextCompat.checkSelfPermission(activity, android.Manifest.permission.ACCESS_FINE_LOCATION)
-            != PackageManager.PERMISSION_GRANTED -> "Разрешите точную геопозицию в настройках приложения"
-        else -> "Ждём свежие координаты с точностью до 50 м"
+    private fun Location.ageNs() = SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos
+
+    private fun Location.usable() = hasAccuracy() && usableFix(ageNs(), accuracy)
+
+    // MapLibre supplies continuous updates. Ask Android for a new fix as well
+    // when the card opens without a usable position, even if the map is loading.
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun requestFix(token: CancellationTokenSource, received: (Location) -> Unit) {
+        val request = CurrentLocationRequest.Builder()
+            .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
+            .setMaxUpdateAgeMillis(0)
+            .setDurationMillis(LOCATION_WAIT_MS)
+            .build()
+        try {
+            LocationServices.getFusedLocationProviderClient(activity)
+                .getCurrentLocation(request, token.token)
+                .addOnSuccessListener { fix ->
+                    if (fix != null && !token.token.isCancellationRequested) received(fix)
+                }
+                .addOnFailureListener { Log.w("TrashMap", "Location request unavailable") }
+        } catch (_: SecurityException) {
+            // Permission can be revoked between checking it and starting the request.
+        }
     }
 
     private fun hasLocation() = listOf(android.Manifest.permission.ACCESS_FINE_LOCATION,
@@ -269,6 +284,24 @@ class MapManager(
         view.findViewById<TextView>(R.id.address).text = pages.address(current.lat,current.lng)
         val strip = view.findViewById<BinStrip>(R.id.strip)
         val radius = view.findViewById<TextView>(R.id.radius)
+        val locationAction = view.findViewById<Button>(R.id.location_action)
+        var extraFix: Location? = null
+        var attempt: CancellationTokenSource? = null
+        var started = 0L
+        var nearby = false
+        var tooFar = false
+        fun cancelAttempt() {
+            attempt?.cancel()
+            attempt = null
+        }
+        fun bestLocation(): Location? {
+            if (!preciseAllowed() || !locationEnabled()) return null
+            val fromMap = map?.locationComponent?.takeIf {
+                it.isLocationComponentActivated && it.isLocationComponentEnabled
+            }?.lastKnownLocation
+            val fixes = listOfNotNull(fromMap, extraFix).sortedByDescending { it.elapsedRealtimeNanos }
+            return fixes.firstOrNull { it.usable() } ?: fixes.firstOrNull()
+        }
         dialog = popup
         val slider = view.findViewById<SeekBar>(R.id.tank_seekbar)
         strip.choose = { slider.progress = it }
@@ -309,7 +342,7 @@ class MapManager(
             strip.visibility = if (selected) View.VISIBLE else View.GONE
             minus.isEnabled = count > 0
             plus.isEnabled = count < slider.max
-            save.isEnabled = !editing || (selected && !saving && count != own)
+            save.isEnabled = !editing || (nearby && selected && !saving && count != own)
             if (!editing) {
                 save.text = "Указать заполненность"
                 return
@@ -317,6 +350,8 @@ class MapManager(
             save.text = when {
                 saving -> "Сохраняем…"
                 !selected -> "Выберите количество"
+                tooFar -> "Подойдите ближе к площадке"
+                !nearby -> "Нужно определить расстояние"
                 original == null -> "Сохранить · $count"
                 count == own -> "Вы уже отметили"
                 count == original -> "Подтвердить · $count"
@@ -350,13 +385,11 @@ class MapManager(
                     render(slider.progress)
                     return@setOnClickListener
                 }
-                val location = freshLocation()
-                if (location == null) {
-                    when {
-                        ContextCompat.checkSelfPermission(activity, android.Manifest.permission.ACCESS_FINE_LOCATION)
-                            != PackageManager.PERMISSION_GRANTED -> requestLocation()
-                        else -> message(locationHint())
-                    }
+                val location = bestLocation()
+                if (location == null || !location.usable()) {
+                    nearby = false
+                    render(slider.progress)
+                    message("Сначала нужно проверить расстояние до площадки")
                     return@setOnClickListener
                 }
                 val results = FloatArray(1)
@@ -422,18 +455,80 @@ class MapManager(
                 }
             }
         }
-        val distanceJob = activity.lifecycleScope.launch {
-            while (popup.isShowing) {
-                viewModel.pointsState.value.find { it.id==id }?.let { renderInfo(it) }
-                val loc = freshLocation()
-                radius.text = if (loc == null) locationHint() else {
-                    val distance = FloatArray(1)
-                    Location.distanceBetween(loc.latitude,loc.longitude,current.lat,current.lng,distance)
-                    if (distance[0] <= 100f) "До площадки ${distance[0].toInt()} м · Вы рядом"
-                    else if (distance[0] >= 1000f) "До площадки ${(distance[0]/1000).toInt()} км · Нужен радиус 100 м"
-                    else "До площадки ${distance[0].toInt()} м · Нужен радиус 100 м"
+        fun showLocation(text: String, ok: Boolean, error: Boolean = false,
+                         action: String? = null, distant: Boolean = false, click: () -> Unit = {}) {
+            radius.text = text
+            radius.setTextColor(when {
+                ok -> 0xff215940.toInt()
+                error -> 0xff92271b.toInt()
+                else -> 0xff31465b.toInt()
+            })
+            radius.setBackgroundColor(when {
+                ok -> 0xffeaf7ef.toInt()
+                error -> 0xffffeee8.toInt()
+                else -> 0xffedf3f8.toInt()
+            })
+            locationAction.visibility = if (action == null) View.GONE else View.VISIBLE
+            locationAction.text = action
+            locationAction.setOnClickListener { click() }
+            if (nearby != ok || tooFar != distant) {
+                tooFar = distant
+                nearby = ok
+                render(slider.progress)
+            }
+        }
+        fun updateDistance() {
+            if (!locationEnabled() || !preciseAllowed()) {
+                cancelAttempt()
+                extraFix = null
+                if (!locationEnabled()) {
+                    showLocation("Геолокация выключена. Включите её, чтобы проверить расстояние до площадки.",
+                        false, true, "Включить геолокацию") {
+                        activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    }
+                } else {
+                    showLocation("Для отметки разрешите приложению определять ваше точное местоположение.",
+                        false, true, "Настроить доступ") {
+                        activity.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:${activity.packageName}")))
+                    }
                 }
-                kotlinx.coroutines.delay(2000)
+                return
+            }
+            val loc = bestLocation()
+            if (loc != null && loc.usable()) {
+                cancelAttempt()
+                val distance = FloatArray(1)
+                Location.distanceBetween(loc.latitude,loc.longitude,current.lat,current.lng,distance)
+                showLocation(distanceExplanation(distance[0]), distance[0]<=100f, distant=distance[0]>100f)
+                return
+            }
+            if (attempt == null) {
+                started = SystemClock.elapsedRealtime()
+                val token = CancellationTokenSource()
+                attempt = token
+                requestFix(token) { extraFix = it }
+            }
+            val elapsed = SystemClock.elapsedRealtime() - started
+            val expired = elapsed >= LOCATION_WAIT_MS
+            val hint = locationExplanation(loc?.ageNs(),loc?.takeIf { it.hasAccuracy() }?.accuracy,elapsed)
+            showLocation(hint, false, expired, if (expired) "Повторить поиск" else null) {
+                cancelAttempt()
+                updateDistance()
+            }
+        }
+        val distanceJob = activity.lifecycleScope.launch {
+            activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    while (popup.isShowing) {
+                        viewModel.pointsState.value.find { it.id==id }?.let { renderInfo(it) }
+                        updateDistance()
+                        kotlinx.coroutines.delay(1000)
+                    }
+                } finally {
+                    cancelAttempt()
+                    extraFix = null
+                }
             }
         }
         popup.setOnDismissListener { job.cancel(); distanceJob.cancel() }
