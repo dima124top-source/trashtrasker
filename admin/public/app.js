@@ -5,7 +5,7 @@ const pages={home:['Обзор','layout-dashboard'],map:['Карта','map'],dis
 let state,sites=[],page='home',filter='',search='',map,pins,source,osm,addresses,town,picking=false,timer
 let beta=location.search==='?beta'
 const color=n=>n<0?'var(--gray)':n===100?'var(--r)':n>=75?'var(--a)':'var(--g)'
-const pct=p=>p.missing?-2:p.id?Math.floor(p.fuel_count*100/p.total_capacity):-1
+const pct=p=>p.missing?-2:p.id&&p.fuel_count!=null?Math.floor(p.fuel_count*100/p.total_capacity):-1
 const dist=(a,b)=>Math.hypot((a.lat-b.lat)*111300,(a.lon-b.lon)*58400)
 const cache=new Map()
 function address(p){
@@ -85,7 +85,7 @@ function showMap(reset){
       }
       if(v<0&&map.getZoom()<17&&taken.some(t=>pt.distanceTo(t)<size+6))continue
       taken.push(pt)
-      const badge=v<0?'':({high:'✓',pending:'?',conflict:'!'})[p.confidence]||'–'
+      const badge=v<0?'':({collected:'↻',high:'✓',pending:'?',conflict:'!'})[p.confidence]||'–'
       const html='<div class="mark" style="--c:'+color(p.confidence==='stale'?-1:v)+'"><b>'+(v===-2?'×':v<0?'?':v+'%')+'</b></div>'+(badge?'<strong style="position:absolute;top:-4px;right:-4px;background:white;color:#283749;border-radius:50%;width:18px;text-align:center">'+badge+'</strong>':'')
       L.marker(xy,{title:address(p),icon:L.divIcon({className:v<0?'unknown':'known',html,iconSize:[size,size],iconAnchor:[size/2,size]})}).addTo(pins).on('click',()=>edit(...xy,p))
     }
@@ -96,7 +96,7 @@ function table(list,hist=false){
   if(!list.length)return '<p class="pad">Нет записей</p>'
   return '<div class="table"><table><thead><tr><th>Площадка</th><th>Ориентир</th><th>Полных баков</th><th>Заполненность</th><th>'+(hist?'Событие · время':'')+'</th></tr></thead><tbody>'+list.map(p=>{
     const v=pct(p)
-    return '<tr '+(hist?'':'data-i="'+sites.indexOf(p)+'" tabindex="0"')+'><td>'+(p.id?'№ '+p.id:'OSM')+'</td><td>'+esc(address(p))+'</td><td>'+(v<0?'—':p.fuel_count+' из '+p.total_capacity)+'</td><td>'+(v<0?v===-2?'Отсутствует':'На проверке':'<span class="bar"><i style="--c:'+color(v)+';width:'+v+'%"></i></span>'+v+'%')+'</td><td>'+(hist?esc(p.action)+' · '+new Date(p.time).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):beta?'Просмотр':'Изменить ›')+'</td></tr>'
+    return '<tr '+(hist?'':'data-i="'+sites.indexOf(p)+'" tabindex="0"')+'><td>'+(p.id?'№ '+p.id:'OSM')+'</td><td>'+esc(address(p))+'</td><td>'+(v<0?'—':p.fuel_count+' из '+p.total_capacity)+'</td><td>'+(v<0?v===-2?'Отсутствует':p.id?'Нет данных':'На проверке':'<span class="bar"><i style="--c:'+color(v)+';width:'+v+'%"></i></span>'+v+'%')+'</td><td>'+(hist?esc(p.action)+' · '+new Date(p.time).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):beta?'Просмотр':'Изменить ›')+'</td></tr>'
   }).join('')+'</tbody></table></div>'
 }
 function rows(){
@@ -111,18 +111,19 @@ function dispatchPanel(active){
    return '<section class="card pad">Нет связи. Рекомендации появятся после синхронизации.</section>'
  if(!active.length)return '<section class="card pad">Пока нет проверенных площадок для вывоза.</section>'
  const groups=['Включить в рейс','Уточнить','Проверить заново','Есть свободные баки'].map(title=>({title,points:[]}))
- const status={pending:'Одна отметка',conflict:'Отметки расходятся',stale:'Данные устарели'}
+ const status={collected:'Полный вывоз подтверждён',pending:'Одна отметка',conflict:'Отметки расходятся',stale:'Данные устарели'}
  for(const p of active){
    let group=2
-   if(p.confidence==='high')group=p.fuel_count===p.total_capacity?0:3
+   if(p.confidence==='collected')group=3
+   else if(p.confidence==='high')group=p.fuel_count===p.total_capacity?0:3
    else if(p.confidence==='pending'||p.confidence==='conflict')group=1
    groups[group].points.push(p)
  }
  function row(p){
    const time=p.updatedAt?new Date(p.updatedAt).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'—'
    const detail=p.confidence==='high'?'Совпавших отметок: '+p.support:
-     p.updatedAt?status[p.confidence]:'Нет отметок'
-   return `<tr><td>№ ${p.id}</td><td>${esc(address(p))}</td><td>${p.fuel_count} из ${p.total_capacity}</td>
+     p.updatedAt?status[p.confidence]:p.data_source==='legacy'?'Старые данные':p.data_source==='manual'?'Внесено вручную':'Нет отметок'
+   return `<tr><td>№ ${p.id}</td><td>${esc(address(p))}</td><td>${p.fuel_count??'—'} из ${p.total_capacity}</td>
      <td>${time}</td><td>${esc(detail)}</td></tr>`
  }
  const sections=groups.map(({title,points},index)=>{
@@ -139,7 +140,7 @@ function dispatchPanel(active){
 function render(reset=false){
  if(['trust','residents','users'].includes(page)&&state.name!=='admin')page='home'
  const active=sites.filter(p=>p.id&&!p.missing),n=active.length,unknown=sites.filter(p=>!p.id).length
- const red=active.filter(p=>pct(p)===100).length,low=active.filter(p=>pct(p)<75).length
+ const red=active.filter(p=>pct(p)===100).length,low=active.filter(p=>pct(p)>=0&&pct(p)<75).length,measured=active.filter(p=>pct(p)>=0).length
  if(!$('#database')){
    const select=document.createElement('select')
    select.id='database'
@@ -166,8 +167,8 @@ function render(reset=false){
  $('#expand').dataset.page=home?'map':'home'
  if(home){
  $('#stats').innerHTML=[['Всего площадок',sites.length,'layers','g',''],['Проверено',n,'circle-check','g','known'],['На проверке',unknown,'clock','a','review'],['Полные',red,'trash-2','r','full']].map(([title,num,i,c,f])=>'<button data-filter="'+f+'" style="--c:var(--'+c+')">'+icon(i)+'<span>'+title+'<b>'+num+'</b></span></button>').join('')
- const x=100*low/n,y=100*(n-red)/n
- $('#chart').innerHTML='<h2>Заполненность</h2><div class="ring" style="background:'+(n?'conic-gradient(var(--g) '+x+'%,var(--a) 0 '+y+'%,var(--r) 0)':'#edf2ef')+'"><div><b>'+n+'</b>проверено</div></div><div class="legend">'+['До 75%','75–99%','Полные'].map((s,i)=>'<div class="row"><span class="dot" style="--c:var(--'+['g','a','r'][i]+')"></span>'+s+'<b>'+[low,n-low-red,red][i]+'</b></div>').join('')+'</div>'
+ const x=100*low/(measured||1),y=100*(measured-red)/(measured||1)
+ $('#chart').innerHTML='<h2>Заполненность</h2><div class="ring" style="background:'+(measured?'conic-gradient(var(--g) '+x+'%,var(--a) 0 '+y+'%,var(--r) 0)':'#edf2ef')+'"><div><b>'+measured+'</b>с данными</div></div><div class="legend">'+['До 75%','75–99%','Полные'].map((s,i)=>'<div class="row"><span class="dot" style="--c:var(--'+['g','a','r'][i]+')"></span>'+s+'<b>'+[low,measured-low-red,red][i]+'</b></div>').join('')+'</div>'
  }
  const d=$('#detail')
  if(home||page==='map')showMap(reset)
@@ -202,7 +203,30 @@ function edit(lat,lon,p={}){
  if(beta)return toast(address({lat,lon})+' · Только просмотр')
  const f=$('#site')
  $('#site h2').textContent=p.id?'Площадка № '+p.id:p.osm?'Проверка площадки':'Новая площадка'
- $('#fields').innerHTML='<p>Ориентир · '+esc(address({lat,lon}))+'</p><p>'+lat.toFixed(6)+', '+lon.toFixed(6)+'</p><label>Всего баков<input type="number" name="capacity" min="1" max="2147483647" required value="'+(p.total_capacity||'')+'"></label><label>Полных баков<input name="full" type="number" min="0" required value="'+(p.total_capacity?p.fuel_count:'')+'" '+(p.total_capacity?'readonly':'')+'></label>'+(p.total_capacity?'<p>Заполненность меняется на месте в приложении.</p>':'')+(p.id||p.osm?'<label><input type="checkbox" name="missing" '+(p.missing?'checked':'')+'> Площадка отсутствует</label>':'')
+ $('#fields').innerHTML='<p>Ориентир · '+esc(address({lat,lon}))+'</p><p>'+lat.toFixed(6)+', '+lon.toFixed(6)+'</p><label>Всего баков<input type="number" name="capacity" min="1" max="2147483647" required value="'+(p.total_capacity||'')+'"></label><label>Полных баков<input name="full" type="number" min="0" placeholder="Неизвестно" value="'+(p.fuel_count??'')+'" '+(p.total_capacity?'readonly':'')+'></label>'+(p.total_capacity?'<p>Заполненность меняется на месте в приложении.</p>':'')+(p.id||p.osm?'<label><input type="checkbox" name="missing" '+(p.missing?'checked':'')+'> Площадка отсутствует</label>':'')
+ if(p.id&&!p.missing){
+   const info=document.createElement('p')
+   const last=p.last_collection_at?new Date(p.last_collection_at).toLocaleString('ru-RU'):'нет данных'
+   info.textContent='Последний вывоз: '+last+' · Наблюдений: '+(p.report_count??0)
+   $('#fields').append(info)
+   if(state.name==='admin'){
+     const button=document.createElement('button')
+     button.type='button'
+     button.textContent='Зафиксировать полный вывоз'
+     button.onclick=async()=>{
+       if(!confirm('Водитель подтвердил полный вывоз с площадки №'+p.id+'? Начнётся новый цикл, заполненность станет 0 из '+p.total_capacity+'.'))return
+       button.disabled=true
+       try{
+         await api('collection',{id:p.id,revision:p.revision??0})
+         $('dialog').close()
+         await refresh()
+         toast('Полный вывоз зарегистрирован')
+       }catch(err){$('#site .error').textContent=err.message}
+       finally{button.disabled=false}
+     }
+     $('#fields').append(button)
+   }
+ }
  const {capacity,full,missing}=f.elements
  function toggle(){capacity.disabled=full.disabled=!!missing?.checked}
  if(missing)missing.onchange=toggle
@@ -211,7 +235,7 @@ function edit(lat,lon,p={}){
  f.onsubmit=async e=>{
   e.preventDefault()
   const absent=!!missing?.checked
-  const body={lat,lon,id:p.id,revision:p.revision||0,total_capacity:absent?p.total_capacity||0:+capacity.value,fuel_count:absent?p.fuel_count||0:+full.value,missing:absent}
+  const body={lat,lon,id:p.id,revision:p.revision||0,total_capacity:absent?p.total_capacity||0:+capacity.value,fuel_count:absent?p.fuel_count??null:full.value===''?null:+full.value,missing:absent}
   if(body.fuel_count>body.total_capacity){$('#site .error').textContent='Полных баков больше, чем всего';return}
   $('#site .primary').disabled=true
   try{await api('site',body);$('dialog').close();await refresh();toast('Площадка сохранена на риге')}
@@ -338,7 +362,7 @@ function trustPanel(root,reset){
       cell((labels[r.reason]||r.reason)+(r.delta==null?'':' · '+(r.delta>0?'+':'')+r.delta)+(r.report?' · Отметка №'+r.report:''))
       continue
     }
-    cell(r.beforeCount+' → '+r.afterCount)
+    cell((r.beforeCount??'?')+' → '+r.afterCount)
     const action=cell(r.verdict?labels[r.verdict]:'')
     if(r.verdict)continue
     const btn=document.createElement('button')
@@ -349,7 +373,7 @@ function trustPanel(root,reset){
       const dialog=document.createElement('dialog')
       dialog.innerHTML=`<form class="pad"><h2>Отметка №${r.id}</h2>
        <p>${esc(r.email)} · Доверие ${r.trust}/100</p>
-       <p>Площадка №${r.site} · Полных баков ${r.beforeCount} → ${r.afterCount}</p>
+       <p>Площадка №${r.site} · Полных баков ${r.beforeCount??'?'} → ${r.afterCount}</p>
        <p>${new Date(r.time).toLocaleString('ru-RU')}</p>
        <label>Решение<select required><option value="">Выберите решение</option>${Object.keys(amounts).map(k=>'<option value="'+k+'">'+labels[k]+' ('+amounts[k]+')</option>').join('')}</select></label>
        <p>Решение нельзя изменить. Для штрафа нужны доказательства. Расхождения в показаниях недостаточно.</p>
@@ -421,7 +445,7 @@ function residentsPanel(root,reset){
   uid=id;tab=section;offset=0;load()
  }
  function history(r){
-  if(tab==='reports')return [date(r.time),'№ '+r.site,r.beforeCount+' → '+r.afterCount,r.score,labels[r.verdict]||'Без решения']
+  if(tab==='reports')return [date(r.time),'№ '+r.site,(r.beforeCount??'?')+' → '+r.afterCount,r.score,labels[r.verdict]||'Без решения']
   if(tab==='events')return [date(r.time),labels[r.reason]||esc(r.reason),r.site?'№ '+r.site:'—',(r.delta>0?'+':'')+r.delta]
   const change=r.action==='block'||r.action==='unblock'?until(r.result):r.result==null?'—':r.previous+' → '+r.result
   return [date(r.time),esc(r.actor),esc(r.email),labels[r.action]+(r.report?' №'+r.report:''),change,

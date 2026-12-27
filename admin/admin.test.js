@@ -59,6 +59,7 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   assert.equal((await call('residents',{action:'block'})).status,403)
   assert.equal((await call('trust')).status,403)
   assert.equal((await call('trust',{id:1,decision:'staff'})).status,403)
+  assert.equal((await call('collection',{id:1,revision:1})).status,403)
   assert.equal((await call('account',{name:'another',key:otherPassword})).status,403)
   cookie=adminCookie
   assert.equal((await call('account',{name:'operator',remove:true})).status,204)
@@ -129,7 +130,11 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   assert.equal(current.support,1)
   assert.ok(current.updatedAt>0)
   assert.equal(current.fuel_count,1)
-  assert.equal((await call('site',{...current,missing:true})).status,204)
+  assert.equal((await call('collection',{id:current.id,revision:current.revision})).status,204)
+  const collected=(await (await call('state')).json()).points[0]
+  assert.equal(collected.confidence,'collected')
+  assert.equal(collected.full_count,0)
+  assert.equal((await call('site',{...collected,missing:true})).status,204)
   assert.equal((await call('site',current)).status,409)
   assert.equal((await (await call('state')).json()).points[0].missing,true)
   assert.equal((await call('logout',{})).status,204)

@@ -37,7 +37,7 @@ let {points=[],history=[]} = read('state.json',{})
 let online = false
 let last = null
 let running
-function siteSnapshot({confidence,support,updatedAt,validUntil,...site}){
+function siteSnapshot({confidence,support,updatedAt,validUntil,report_count,last_report_at,...site}){
   return JSON.stringify(site)
 }
 async function sync(){
@@ -125,7 +125,7 @@ app.use('/api/beta',(req,res,next)=>{
         .map(p=>trust.inspect(db,p))
       const byId=new Map(points.map(p=>[p.id,p]))
       const history=db.prepare('SELECT site,time,afterCount FROM reports ORDER BY id DESC LIMIT 1000').all()
-        .filter(r=>byId.has(r.site)).map(r=>({...byId.get(r.site),fuel_count:r.afterCount,time:r.time,action:'Отметка жителя'}))
+        .filter(r=>byId.has(r.site)).map(r=>({...byId.get(r.site),full_count:r.afterCount,fuel_count:r.afterCount,time:r.time,action:'Отметка жителя'}))
       return res.json({points,history,name:req.user,betaAvailable:true,last:Date.now()})
     }
     if(req.path!=='/admin/trust/residents')return res.sendStatus(404)
@@ -158,12 +158,12 @@ app.post('/api/account',(req,res)=>{
   for(const [token,s] of sessions)if(s.name===name&&token!==req.token)sessions.delete(token)
   res.sendStatus(204)
 })
-app.all(['/api/trust','/api/residents'],async(req,res)=>{
+app.all(['/api/trust','/api/residents','/api/collection'],async(req,res)=>{
   if(req.user!=='admin' || !['GET','POST'].includes(req.method))return res.sendStatus(403)
   const post=req.method==='POST'
   try{
     const query=post?'':'?'+new URLSearchParams(req.query)
-    const r=await fetch(rig+'/admin/trust'+(req.path==='/api/residents'?'/residents':'')+query,{
+    const r=await fetch(rig+'/admin/trust'+(req.path==='/api/trust'?'':req.path.slice(4))+query,{
       method:req.method,redirect:'error',headers:{...headers,'Content-Type':'application/json'},
       body:post?JSON.stringify(req.body):undefined,signal:AbortSignal.timeout(6000)
     })

@@ -62,17 +62,58 @@ module.exports = function open(file, server) {
         PRAGMA user_version=5;
       `);
     }
+    if (db.prepare('PRAGMA user_version').get().user_version < 6) {
+      db.exec(`
+        ALTER TABLE reports ADD COLUMN cycle_id INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE collections(
+          site INTEGER NOT NULL, cycle_id INTEGER NOT NULL, time INTEGER NOT NULL,
+          actor TEXT NOT NULL, PRIMARY KEY(site,cycle_id)
+        );
+      `);
+      const snapshot = db.prepare('SELECT points FROM tracker WHERE id=1').get();
+      if (snapshot) {
+        const points = JSON.parse(snapshot.points);
+        for (const p of points) {
+          const active = db.prepare('SELECT 1 FROM reports WHERE site=? AND active=1').get(p.id);
+          const baseline = db.prepare('SELECT 1 FROM site_baselines WHERE site=?').get(p.id);
+          const last = db.prepare('SELECT verdict FROM reports WHERE site=? ORDER BY id DESC LIMIT 1').get(p.id);
+          if (active) p.data_source='resident';
+          else if (baseline || ['abuse','false_report'].includes(last?.verdict)) {
+            // A cached aggregate cannot establish a valid observation.
+            p.fuel_count=null;
+            p.data_source='unknown';
+          }
+        }
+        save(points);
+      }
+      db.exec('DROP TABLE site_baselines; PRAGMA user_version=6');
+    }
   });
+  function save(points) {
+    db.prepare('INSERT OR REPLACE INTO tracker VALUES(1,?)').run(JSON.stringify(points));
+  }
+  function collect(points, site, now, actor) {
+    const cycle = (site.cycle_id??0)+1;
+    const next = points.map(p=>p===site ? {...p,cycle_id:cycle,last_collection_at:now,collection_valid:true,
+      data_source:'collection',fuel_count:0,revision:(p.revision??0)+1} : p);
+    transaction(()=>{
+      db.prepare('INSERT INTO collections(site,cycle_id,time,actor) VALUES(?,?,?,?)')
+        .run(site.id,cycle,now,actor);
+      db.prepare('UPDATE reports SET active=0 WHERE site=?').run(site.id);
+      save(next);
+    });
+    return next;
+  }
   function commit(points, email, point, count, resetSite) {
     transaction(() => {
-      if (resetSite) db.prepare('DELETE FROM site_baselines WHERE site=?').run(resetSite.id);
       if (resetSite) db.prepare('UPDATE reports SET active=0 WHERE site=?').run(resetSite.id);
       if (email && point) {
         const updated = points.find(p=>p.id===point.id);
         updated.fuel_count = trust.record(db,email,point,count);
+        updated.data_source='resident';
       }
-      db.prepare('INSERT OR REPLACE INTO tracker VALUES(1,?)').run(JSON.stringify(points));
+      save(points);
     });
   }
-  return {db,commit,transaction};
+  return {db,commit,transaction,collect};
 };

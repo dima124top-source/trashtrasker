@@ -102,7 +102,11 @@ test('credential rotation preserves records and revokes the previous device', as
   const url='http://127.0.0.1:'+server.address().port+'/get_points';
   const read=(k)=>fetch(url,{headers:{Authorization:'Bearer '+k}});
   assert.equal((await read(current)).status,401);
-  for(const k of [key,replacement]) assert.deepEqual(await (await read(k)).json(),sample);
+  for(const k of [key,replacement]) {
+    const [p]=await (await read(k)).json();
+    for (const [field,value] of Object.entries(sample[0])) assert.equal(p[field],value);
+    assert.equal(p.data_source,'legacy');
+  }
   assert.equal((await request(url,{headers:{Origin:'https://example.org'}})).status,401);
 });
 
@@ -289,7 +293,7 @@ test('Russian verification email and secure SMTP settings', async()=>{
   assert.ok(out.message.length>100);
 });
 
-test('rejection restores baseline, keeps history and survives restart and expiry',t=>{
+test('rejection clears count, keeps history and survives restart and expiry',t=>{
   const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-review-'));
   const file=join(dir,'points.json');
   const open=require('./database');
@@ -306,14 +310,120 @@ test('rejection restores baseline, keeps history and survives restart and expiry
   server.emit('close');
   const reopened=open(file,server).db;
   const [saved]=JSON.parse(reopened.prepare('SELECT points FROM tracker').get().points);
-  assert.equal(saved.fuel_count,1);
+  assert.equal(saved.fuel_count,null);
   assert.equal(reopened.prepare("SELECT count(*) n FROM reports WHERE verdict='false_report' AND score=0 AND active=0").get().n,2);
   const status=trust.inspect(reopened,saved,Date.now()+86400000);
-  assert.deepEqual([status.fuel_count,status.updatedAt,status.support],[1,0,0]);
+  assert.deepEqual([status.fuel_count,status.updatedAt,status.support],[null,0,0]);
 });
 
 test('weighted minority cannot establish high confidence',()=>{
   const {consensus}=require('./trust');
   const rows=[1,1,1,4,4].map(afterCount=>({afterCount,weight:afterCount===4?20:5}));
   assert.equal(consensus(rows,1).confidence,'conflict');
+});
+
+test('site lifecycle: unknown, consensus, rejection, collection, new cycle and restart',async t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-cycle-'));
+  const file=join(dir,'points.json');
+  let server,base;
+  async function start(){
+    server=createTracker(file,[key]);
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    base='http://127.0.0.1:'+server.address().port;
+  }
+  const stop=()=>new Promise(resolve=>server.close(resolve));
+  await start();
+  t.after(async()=>{
+    await stop();
+    fs.unlinkSync(file+'.sqlite');
+    fs.rmdirSync(dir);
+  });
+  const api=(path,data,token=key)=>fetch(base+'/'+path,{
+    method:data?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify(data)
+  });
+  const register=async name=>(await (await api('api/auth/register',{
+    email:name+'@example.org',password:'example-password'
+  })).json()).token;
+  const a=await register('first'), b=await register('second');
+  assert.ok(a&&b);
+  const read=async()=> (await (await api('get_points',undefined,a)).json())[0];
+  const report=async (token,count,cycle_id=0)=>(await api('update_fuel',{
+    id:1,user_lat:58,user_lon:97,fuel_count:count,cycle_id
+  },token)).status;
+  const reject=async id=>assert.equal((await api('admin/trust',{id,decision:'false_report'})).status,204);
+  const collect=async (revision,token)=>(await api('admin/trust/collection',{id:1,revision},token)).status;
+  async function check(count,confidence,source,n,cycle=0){
+    const p=await read();
+    assert.deepEqual([p.full_count,p.fuel_count,p.confidence,p.data_source,p.report_count,p.cycle_id],
+      [count,count,confidence,source,n,cycle]);
+    if (!n) assert.equal(p.last_report_at,null);
+    else assert.ok(p.last_report_at>0);
+    return p;
+  }
+  assert.equal((await api('save_site',{lat:58,lon:97,total_capacity:5,missing:false},a)).status,204);
+  assert.equal((await check(null,'unknown','unknown',0)).last_collection_at,null);
+  assert.equal(await report(a,4),204);
+  await check(4,'pending','resident',1);
+  assert.equal(await report(b,4),204);
+  await check(4,'high','resident',2);
+  await reject(1);
+  await check(4,'pending','resident',1);
+  await reject(2);
+  await check(null,'unknown','unknown',0);
+  assert.equal(await report(a,0),204);
+  const empty=await check(0,'pending','resident',1);
+  assert.equal(await collect(empty.revision,a),403);
+  assert.equal(await collect(empty.revision),204);
+  assert.equal(await collect(empty.revision),409);
+  const collected=await check(0,'collected','collection',0,1);
+  assert.ok(collected.last_collection_at>0);
+  assert.equal(await report(b,4,0),409);
+  assert.equal(await report(a,3,1),204);
+  await reject(3); // a decision on a previous cycle must not alter this one
+  await check(3,'pending','resident',1,1);
+  await stop();
+  await start();
+  await check(3,'pending','resident',1,1);
+  await reject(4);
+  const restored=await check(0,'collected','collection',0,1);
+  assert.equal(restored.last_collection_at,collected.last_collection_at);
+  assert.equal(await collect(restored.revision),204);
+  await check(0,'collected','collection',0,2);
+  const db=new (require('node:sqlite').DatabaseSync)(file+'.sqlite',{readOnly:true});
+  try {
+    assert.deepEqual(db.prepare('SELECT cycle_id FROM reports ORDER BY id').all().map(r=>r.cycle_id),[0,0,0,1]);
+    assert.equal(db.prepare('SELECT count(*) n FROM collections').get().n,2);
+  } finally { db.close(); }
+});
+
+test('v5 migration clears rejected aggregates and preserves valid observations and legacy counts',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-v5-'));
+  const file=join(dir,'points.json');
+  const server=new (require('node:events').EventEmitter)();
+  t.after(()=>{server.emit('close');fs.unlinkSync(file+'.sqlite');fs.rmdirSync(dir)});
+  const open=require('./database');
+  const {db}=open(file,server);
+  db.exec(`
+    DROP TABLE collections;
+    ALTER TABLE reports DROP COLUMN cycle_id;
+    CREATE TABLE site_baselines(site INTEGER PRIMARY KEY, initialCount INTEGER NOT NULL);
+    INSERT INTO site_baselines VALUES(1,0),(2,0);
+    INSERT INTO users(email,salt,hash,sessions) VALUES('user','s','h','[]');
+    PRAGMA user_version=5;
+  `);
+  const now=Date.now();
+  const insert=db.prepare(`INSERT INTO reports(email,site,beforeCount,afterCount,time,score,weight,active,verdict)
+    VALUES('user',?,0,4,?,?,5,?,?)`);
+  insert.run(1,now,0,0,'false_report');
+  insert.run(2,now,1,1,null);
+  db.prepare('INSERT INTO tracker VALUES(1,?)').run(JSON.stringify(
+    [1,2,3].map(id=>({id,total_capacity:5,fuel_count:id===3?2:4}))));
+  server.emit('close');
+  const migrated=open(file,server).db;
+  const points=JSON.parse(migrated.prepare('SELECT points FROM tracker').get().points);
+  const states=points.map(p=>require('./trust').inspect(migrated,p,now));
+  assert.deepEqual(states.map(p=>[p.full_count,p.data_source]),[[null,'unknown'],[4,'resident'],[2,'legacy']]);
+  assert.equal(migrated.prepare('SELECT count(*) n FROM reports').get().n,2);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,6);
 });

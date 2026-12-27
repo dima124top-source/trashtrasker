@@ -13,12 +13,14 @@ data class UpdateFuelRequest(
     @SerializedName("fuel_count") val fuel_count: Int,
     @SerializedName("user_lat") val user_lat: Double,
     @SerializedName("user_lon") val user_lon: Double,
-    @SerializedName("previous_count") val previousCount: Int
+    @SerializedName("previous_count") val previousCount: Int?,
+    @SerializedName("cycle_id") val cycleId: Int,
+    @SerializedName("previous_unknown") val previousUnknown: Boolean = previousCount == null
 )
 
 data class SiteRequest(
     val id: Int?, val lat: Double, val lon: Double,
-    val total_capacity: Int, val fuel_count: Int,
+    val total_capacity: Int, val fuel_count: Int?,
     val missing: Boolean, val revision: Int
 )
 
@@ -26,7 +28,7 @@ data class Credentials(val email: String, val password: String)
 data class Account(val email: String)
 data class Session(val email: String, val token: String)
 
-data class Report(val id:Long, val site:Int, val beforeCount:Int, val afterCount:Int, val time:Long, val score:Int, val verdict:String? = null)
+data class Report(val id:Long, val site:Int, val beforeCount:Int?, val afterCount:Int, val time:Long, val score:Int, val verdict:String? = null)
 data class TrustEvent(val time:Long, val reason:String, val delta:Int, val site:Int?)
 data class Profile(val trust:Int?, val events:List<TrustEvent>?, val name:String, val avatar:Int, val verified:Boolean, val total:Int,
                    val rating:Int, val more:Boolean, val history:List<Report>)

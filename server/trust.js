@@ -62,18 +62,28 @@ function consensus(rows,previous) {
 
 function inspect(db,point,now=Date.now(),email) {
   const rows = votes(db,point.id,now);
-  if (!rows.length) {
-    // After expiry retain only the last observation, never a rejected cached aggregate.
-    const last = db.prepare('SELECT afterCount,time FROM reports WHERE site=? AND active=1 ORDER BY time DESC,id DESC LIMIT 1').get(point.id);
-    const base = db.prepare('SELECT initialCount FROM site_baselines WHERE site=?').get(point.id);
-    const count = last?.afterCount ?? base?.initialCount ?? point.fuel_count;
-    return {...point,...consensus([],count),updatedAt:last?.time??0,validUntil:0};
+  const state = {...point,cycle_id:point.cycle_id??0,last_collection_at:point.last_collection_at??null,
+    last_report_at:null,report_count:rows.length,support:0,validUntil:0,updatedAt:0};
+  function result(count,source,confidence,fields={}) {
+    return {...state,full_count:count,fuel_count:count,data_source:source,confidence,...fields};
   }
-  const result = consensus(rows,point.fuel_count);
-  const matching = rows.filter(r=>r.afterCount===result.fuel_count);
-  return {...point,...result,updatedAt:Math.max(...matching.map(r=>r.time)),
+  if (!rows.length) {
+    const last = db.prepare(`SELECT afterCount,time FROM reports WHERE site=? AND active=1
+      AND time<=? ORDER BY time DESC,id DESC LIMIT 1`).get(point.id,now);
+    if (last) return result(last.afterCount,'resident','stale',{last_report_at:last.time,updatedAt:last.time});
+    if (point.collection_valid && state.last_collection_at!=null && ['resident','collection'].includes(point.data_source))
+      return result(0,'collection','collected',{updatedAt:state.last_collection_at});
+    if (point.fuel_count!=null && point.data_source!=='resident')
+      return result(point.fuel_count,point.data_source??'legacy','stale');
+    return result(null,'unknown','unknown');
+  }
+  const vote = consensus(rows,point.fuel_count);
+  const matching = rows.filter(r=>r.afterCount===vote.fuel_count);
+  return result(vote.fuel_count,'resident',vote.confidence,{
+    support:vote.support,last_report_at:Math.max(...rows.map(r=>r.time)),
+    updatedAt:Math.max(...matching.map(r=>r.time)),
     validUntil:Math.min(...rows.map(r=>r.time))+WINDOW,
-    ownCount:rows.find(r=>r.email===email)?.afterCount};
+    ownCount:rows.find(r=>r.email===email)?.afterCount});
 }
 
 function check(db,email,site,count,now=Date.now()) {
@@ -87,13 +97,12 @@ function check(db,email,site,count,now=Date.now()) {
 }
 
 function record(db,email,point,count,now=Date.now()) {
-  db.prepare('INSERT OR IGNORE INTO site_baselines VALUES(?,?)').run(point.id,point.fuel_count);
   const recent = db.prepare('SELECT 1 FROM reports WHERE email=? AND site=? AND time>? AND score=1')
     .get(email,point.id,now-DAY);
   const user = db.prepare('SELECT trust FROM users WHERE email=?').get(email);
   db.prepare('UPDATE reports SET active=0 WHERE email=? AND site=? AND active=1').run(email,point.id);
-  db.prepare(`INSERT INTO reports(email,site,beforeCount,afterCount,time,score,weight,active)
-    VALUES(?,?,?,?,?,?,?,1)`).run(email,point.id,point.fuel_count,count,now,recent?0:1,weight(user.trust));
+  db.prepare(`INSERT INTO reports(email,site,beforeCount,afterCount,time,score,weight,active,cycle_id)
+    VALUES(?,?,?,?,?,?,?,1,?)`).run(email,point.id,point.fuel_count,count,now,recent?0:1,weight(user.trust),point.cycle_id??0);
   const rows = votes(db,point.id,now);
   const result = consensus(rows,point.fuel_count);
   if (result.confidence==='high' && count===result.fuel_count) {
@@ -127,7 +136,9 @@ function review(db,id,reason,actor='CLI') {
       const points = JSON.parse(snapshot.points);
       const point = points.find(p=>p.id===row.site);
       if (point) {
-        point.fuel_count = inspect(db,point).fuel_count;
+        const state = inspect(db,point);
+        point.fuel_count = state.full_count;
+        point.data_source = state.data_source;
         point.revision = (point.revision??0)+1;
         db.prepare('UPDATE tracker SET points=? WHERE id=1').run(JSON.stringify(points));
       }

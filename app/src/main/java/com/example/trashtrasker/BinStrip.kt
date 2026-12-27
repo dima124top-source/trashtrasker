@@ -44,7 +44,7 @@ internal fun pin(value: Int, density: Float, status: String = ""): Bitmap {
             else -> "#536371"
         })
         paint.textSize = 14f
-        val sign = when (status) { "high" -> "✓"; "conflict" -> "!"; "pending" -> "?"; else -> "–" }
+        val sign = when (status) { "collected" -> "↻"; "high" -> "✓"; "conflict" -> "!"; "pending" -> "?"; else -> "–" }
         c.drawText(sign,x,9f-(paint.ascent()+paint.descent())/2,paint)
     }
     return image

@@ -57,7 +57,7 @@ internal class ProfilePanel(private val host: MainActivity) : LinearLayout(host)
                     "false_report", "abuse" -> " · Отклонено"
                     else -> if (item.score>0) "    +1 балл" else ""
                 }
-                addView(label("Площадка №${item.site}    ${item.beforeCount} → ${item.afterCount}$reward",16,true))
+                addView(label("Площадка №${item.site}    ${item.beforeCount ?: "?"} → ${item.afterCount}$reward",16,true))
                 addView(label(date.format(Date(item.time)),13))
             }
             if (profile.more) {

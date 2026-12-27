@@ -97,7 +97,7 @@ function createTracker(file, keys, mailer) {
   for (const p of points) {
     if (!Number.isSafeInteger(p.id) || ids.has(p.id) || !coordinates(p.lat, p.lon) ||
         !Number.isSafeInteger(p.total_capacity) || p.total_capacity < (p.missing ? 0 : 1) ||
-        !Number.isSafeInteger(p.fuel_count) || p.fuel_count < 0 || p.fuel_count > p.total_capacity) {
+        p.fuel_count !== null && (!Number.isSafeInteger(p.fuel_count) || p.fuel_count < 0 || p.fuel_count > p.total_capacity)) {
       throw new Error('Invalid point in ' + file);
     }
     ids.add(p.id);
@@ -110,10 +110,8 @@ function createTracker(file, keys, mailer) {
   });
   app.get('/get_points', (req,res) => {
     const mobile = session(req);
-    res.json(points.map(p=>{
-      const status = trust.inspect(storage.db,p,Date.now(),mobile?.email);
-      return mobile ? status : {...p,fuel_count:status.fuel_count};
-    }));
+    const now = Date.now();
+    res.json(points.map(p=>trust.inspect(storage.db,p,now,mobile?.email)));
   });
   if (!snapshot) storage.commit(points);
   function commit(next, res, point, count, resetSite) {
@@ -123,18 +121,31 @@ function createTracker(file, keys, mailer) {
     res.sendStatus(204);
   }
 
+  // The private panel records a driver's confirmation. Residents cannot close a cycle.
+  app.post('/admin/trust/collection',(req,res)=>{
+    const {id,revision}=req.body??{};
+    if (!Number.isSafeInteger(id) || !Number.isSafeInteger(revision)) return res.sendStatus(400);
+    const site=points.find(p=>p.id===id);
+    if (!site) return res.sendStatus(404);
+    if (site.missing || revision!==(site.revision??0)) return res.sendStatus(409);
+    points=storage.collect(points,site,Date.now(),'admin');
+    io.emit('points_updated');
+    res.sendStatus(204);
+  });
+
   app.post('/save_site', (req, res) => {
-    const { id, lat, lon, total_capacity, fuel_count, missing, revision } = req.body ?? {};
+    const { id, lat, lon, total_capacity, fuel_count=null, missing, revision } = req.body ?? {};
     if (!coordinates(lat, lon) || typeof missing !== 'boolean' ||
         !Number.isInteger(total_capacity) || total_capacity < (missing ? 0 : 1) ||
-        total_capacity > 2147483647 || !Number.isInteger(fuel_count) ||
-        fuel_count < 0 || fuel_count > total_capacity) return res.sendStatus(400);
+        total_capacity > 2147483647 || (fuel_count!==null && (!Number.isInteger(fuel_count) ||
+        fuel_count < 0 || fuel_count > total_capacity))) return res.sendStatus(400);
     if (id == null) {
       if (points.some(p => p.lat === lat && p.lon === lon)) return res.sendStatus(409);
       const nextId = points.reduce((max, p) => Math.max(max, p.id), 0) + 1;
       if (nextId > 2147483647) return res.sendStatus(409);
-      return commit([...points, {id: nextId, lat, lon, total_capacity, fuel_count,
-        missing, revision: 1}], res);
+      const initial = missing || session(req) ? null : fuel_count;
+      return commit([...points, {id: nextId, lat, lon, total_capacity, fuel_count:initial,
+        data_source:initial===null?'unknown':'manual',missing, revision: 1}], res);
     }
     const old = points.find(p => p.id === id);
     if (!old) return res.sendStatus(404);
@@ -144,8 +155,14 @@ function createTracker(file, keys, mailer) {
     if (old.total_capacity && (fuel_count !== current(old).fuel_count || total_capacity < 1))
       return res.sendStatus(409);
     if (old.total_capacity===total_capacity && !!old.missing===missing) return res.sendStatus(204);
-    const changed = {...old, total_capacity, fuel_count, missing, revision: revision + 1};
-    commit(points.map(p => p === old ? changed : p), res, null, null, old);
+    const reset = !!old.missing!==missing || total_capacity<old.total_capacity;
+    const changed = {...old, total_capacity, missing, revision: revision + 1};
+    if (!old.total_capacity || (reset && ['resident','collection'].includes(old.data_source))) {
+      changed.fuel_count = old.total_capacity || session(req) || missing ? null : fuel_count;
+      changed.collection_valid = false;
+      changed.data_source = changed.fuel_count===null?'unknown':'manual';
+    }
+    commit(points.map(p => p === old ? changed : p), res, null, null, reset?old:null);
   });
 
   app.post('/update_fuel', (req, res) => {
@@ -158,6 +175,8 @@ function createTracker(file, keys, mailer) {
     if (point.missing) return res.sendStatus(409);
     if (fuel_count < 0 || fuel_count > point.total_capacity) return res.sendStatus(400);
     if (distance(point, user_lat, user_lon) > 100) return res.sendStatus(403);
+    if ((req.body.cycle_id??0)!==point.cycle_id) return res.sendStatus(409);
+    if (req.body.previous_unknown===true && point.full_count!==null) return res.sendStatus(409);
     if (previous_count !== undefined && previous_count !== point.fuel_count) return res.sendStatus(409);
     const user = session(req);
     if (user) {
@@ -165,7 +184,7 @@ function createTracker(file, keys, mailer) {
       if (status) return res.sendStatus(status);
     } else if (fuel_count === point.fuel_count) return res.sendStatus(204);
     commit(points.map(p => p === stored ?
-      { ...p, fuel_count, revision: (p.revision ?? 0) + 1 } : p), res, point, fuel_count, user ? null : stored);
+      { ...p, fuel_count, data_source:user?'resident':'manual', revision: (p.revision ?? 0) + 1 } : p), res, point, fuel_count, user ? null : stored);
   });
   return server;
 }

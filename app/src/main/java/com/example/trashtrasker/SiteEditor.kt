@@ -30,8 +30,8 @@ internal class SiteEditor(private val activity: AppCompatActivity, private val r
         label("%.6f, %.6f".format(lat, lon))
         val known = site?.takeIf { it.totalCapacity > 0 }
         val capacity = number("Всего баков", known?.totalCapacity)
-        val count = if (known == null) number("Сколько полных", null) else null
-        if (known != null) label("Сейчас полных: ${known.fuelCount}. Изменить можно в карточке.")
+        label(known?.fuelCount?.let { "Сейчас полных: $it. Изменить можно в карточке." }
+            ?: "Заполненность неизвестна. Отметить её можно в карточке площадки.")
         val status = TextView(activity).apply { form.addView(this) }
         val title = when {
             site?.missing == true -> "Восстановить площадку"
@@ -54,7 +54,7 @@ internal class SiteEditor(private val activity: AppCompatActivity, private val r
                         .setNegativeButton("Отмена", null)
                         .setPositiveButton("Отметить") { _, _ ->
                             submit(dialog, status, SiteRequest(site?.id, lat, lon, site?.totalCapacity ?: 0,
-                                site?.fuelCount ?: 0, true, site?.revision ?: 0))
+                                site?.fuelCount, true, site?.revision ?: 0))
                         }.show()
                 }
             })
@@ -66,10 +66,9 @@ internal class SiteEditor(private val activity: AppCompatActivity, private val r
                 capacity.error = "Укажите число баков от 1"
                 return@setOnClickListener
             }
-            val full = known?.fuelCount ?: count?.text.toString().toIntOrNull()
-            if (full == null || full !in 0..total) {
-                (count ?: capacity).error = if (known == null) "Введите число от 0 до $total"
-                    else "Уже заполнено ${known.fuelCount} баков"
+            val full = known?.fuelCount
+            if (full != null && full > total) {
+                capacity.error = "Уже заполнено $full баков"
                 return@setOnClickListener
             }
             submit(dialog, status, SiteRequest(site?.id, lat, lon, total, full, false, site?.revision ?: 0))

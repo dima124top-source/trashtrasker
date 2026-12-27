@@ -183,10 +183,16 @@ class MapManager(
     }
 
     private fun MapPoint.statusLabel() = when (confidence) {
+        "unknown" -> "Заполненность неизвестна"
+        "collected" -> "Полный вывоз подтверждён"
         "high" -> "Подтверждено жителями"
         "pending" -> "Требуется подтверждение"
         "conflict" -> "Отметки расходятся"
-        else -> if (updatedAt > 0) "Данные устарели" else "Нет отметок"
+        else -> when (dataSource) {
+            "legacy" -> "Старые данные"
+            "manual" -> "Внесено вручную"
+            else -> if (updatedAt > 0) "Данные устарели" else "Нет отметок"
+        }
     }
 
     private fun updateMarkers(points: List<MapPoint>) {
@@ -202,10 +208,11 @@ class MapManager(
         val features = candidates + points.map { point ->
             Feature.fromGeometry(Point.fromLngLat(point.lng, point.lat)).apply {
                 addNumberProperty("site", point.id)
-                if (!point.missing) addStringProperty("confidence", point.confidence ?: "stale")
+                if (!point.missing && point.fuelCount != null) addStringProperty("confidence", point.confidence ?: "stale")
                 addStringProperty("detail", if (point.missing) "Площадка отсутствует"
+                    else if (point.fuelCount == null) "Заполненность неизвестна · Баков: ${point.totalCapacity}"
                     else "Полных: ${point.fuelCount} из ${point.totalCapacity} · ${point.statusLabel()}")
-                addStringProperty("icon", "bin-${if (point.missing) -2 else percent(point.fuelCount, point.totalCapacity)}")
+                addStringProperty("icon", "bin-${if (point.missing) -2 else point.fuelCount?.let { percent(it, point.totalCapacity) } ?: -1}")
             }
         }
         pages.update(features)
@@ -239,27 +246,38 @@ class MapManager(
         val minus = view.findViewById<Button>(R.id.minus)
         val plus = view.findViewById<Button>(R.id.plus)
         val save = view.findViewById<Button>(R.id.btn_tank_full)
-        var original = viewModel.pointsState.value.firstOrNull { it.id == id }?.fuelCount ?: return
+        var original = current.fuelCount
+        var cycle = current.cycleId
+        var selected = original != null
         var saving = false
         var own = current.ownCount
         fun render(count: Int) {
             strip.update(count,slider.max)
-            description.text = "$count из ${slider.max}"
+            description.text = if (selected) "$count из ${slider.max}" else "Неизвестно · Баков: ${slider.max}"
+            strip.visibility = if (selected) android.view.View.VISIBLE else android.view.View.INVISIBLE
             minus.isEnabled = count > 0
             plus.isEnabled = count < slider.max
-            save.isEnabled = !saving && count != own
-            save.text = if (saving) "Сохраняем…" else if (count == own) "Вы уже отметили" else if (count == original) "Подтвердить · $count" else "Сохранить · $original → $count"
+            save.isEnabled = selected && !saving && count != own
+            save.text = if (saving) "Сохраняем…" else if (!selected) "Выберите количество" else if (original == null) "Сохранить · $count" else if (count == own) "Вы уже отметили" else if (count == original) "Подтвердить · $count" else "Сохранить · $original → $count"
         }
         slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) = render(progress)
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) selected = true
+                render(progress)
+            }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
         })
+        fun chooseCount(count: Int) {
+            selected = true
+            slider.progress = count
+            render(slider.progress)
+        }
         minus.setOnClickListener { slider.incrementProgressBy(-1) }
-        plus.setOnClickListener { slider.incrementProgressBy(1) }
-        view.findViewById<Button>(R.id.empty).setOnClickListener { slider.progress = 0 }
-        view.findViewById<Button>(R.id.half).setOnClickListener { slider.progress = (slider.max + 1) / 2 }
-        view.findViewById<Button>(R.id.full).setOnClickListener { slider.progress = slider.max }
+        plus.setOnClickListener { chooseCount(slider.progress + 1) }
+        view.findViewById<Button>(R.id.empty).setOnClickListener { chooseCount(0) }
+        view.findViewById<Button>(R.id.half).setOnClickListener { chooseCount(((slider.max + 1L) / 2).toInt()) }
+        view.findViewById<Button>(R.id.full).setOnClickListener { chooseCount(slider.max) }
         save.apply {
             setOnClickListener {
                 val point = viewModel.pointsState.value.find { it.id == id } ?: return@setOnClickListener
@@ -279,7 +297,7 @@ class MapManager(
                 } else {
                     saving = true
                     render(slider.progress)
-                    updateFuelStatus(id, slider.progress, location.latitude, location.longitude, original) { ok ->
+                    updateFuelStatus(id, slider.progress, location.latitude, location.longitude, original, cycle) { ok ->
                         saving = false
                         if (ok) popup.dismiss() else render(slider.progress)
                     }
@@ -298,17 +316,23 @@ class MapManager(
                         point.updatedAt,System.currentTimeMillis(),60000).toString() else ""
                     val support = if (point.support>0) " · За это число: ${point.support}" else ""
                     view.findViewById<TextView>(R.id.address).text =
-                        listOf(pages.address(point.lat,point.lng),state+support,age).filter { it.isNotBlank() }.joinToString("\n")
+                        listOfNotNull(pages.address(point.lat,point.lng),state+support,age,
+                            point.lastCollectionAt?.takeIf { point.confidence != "collected" }?.let {
+                                "Последний вывоз: " + android.text.format.DateUtils.getRelativeTimeSpanString(
+                                    it, System.currentTimeMillis(), 60000)
+                            }).filter { it.isNotBlank() }.joinToString("\n")
                     render(slider.progress)
                 }
                 if (point == null || point.missing) popup.dismiss()
-                else if (!saving && (slider.max != point.totalCapacity || point.fuelCount != original)) {
-                    if (slider.progress != original && slider.max == point.totalCapacity) {
+                else if (!saving && (slider.max != point.totalCapacity || point.fuelCount != original || point.cycleId != cycle)) {
+                    if (selected && slider.progress != original && slider.max == point.totalCapacity) {
                         message("Данные изменились. Проверьте новое количество")
                     }
                     original = point.fuelCount
+                    cycle = point.cycleId
+                    selected = original != null
                     slider.max = point.totalCapacity
-                    slider.progress = point.fuelCount
+                    slider.progress = point.fuelCount ?: 0
                     render(slider.progress)
                 }
             }
@@ -343,10 +367,10 @@ class MapManager(
         binding.mapView.onDestroy()
     }
     private fun updateFuelStatus(id: Int, count: Int, lat: Double, lng: Double,
-                                 original: Int, done: (Boolean) -> Unit) {
+                                 original: Int?, cycle: Int, done: (Boolean) -> Unit) {
         activity.lifecycleScope.launch {
             try {
-                val request = UpdateFuelRequest(id, count, lat, lng, original)
+                val request = UpdateFuelRequest(id, count, lat, lng, original, cycle)
                 val response = RetrofitClient.getApiService(activity).updateFuelStatus(request)
                 when {
                     response.isSuccessful -> message("Отметка принята")
