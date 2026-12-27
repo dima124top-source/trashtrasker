@@ -88,17 +88,28 @@ module.exports = function open(file, server) {
       }
       db.exec('DROP TABLE site_baselines; PRAGMA user_version=6');
     }
+    if (db.prepare('PRAGMA user_version').get().user_version < 7) {
+      // Map the stored category, not the author's current trust. A single CASE
+      // prevents the new maximum (2) being remapped as the old minimum (2).
+      const cases=[2,5,10,15,20].map(w=>'WHEN '+w+' THEN '+trust.legacyWeight(w)).join(' ');
+      db.exec(`
+        UPDATE reports SET weight=CASE weight ${cases} ELSE weight END WHERE weight IS NOT NULL;
+        ALTER TABLE collections ADD COLUMN before_count INTEGER;
+        PRAGMA user_version=7;
+      `);
+    }
   });
   function save(points) {
     db.prepare('INSERT OR REPLACE INTO tracker VALUES(1,?)').run(JSON.stringify(points));
   }
-  function collect(points, site, now, actor) {
+  function collect(points, site, now, actor, beforeCount=null) {
     const cycle = (site.cycle_id??0)+1;
     const next = points.map(p=>p===site ? {...p,cycle_id:cycle,last_collection_at:now,collection_valid:true,
       data_source:'collection',fuel_count:0,revision:(p.revision??0)+1} : p);
     transaction(()=>{
-      db.prepare('INSERT INTO collections(site,cycle_id,time,actor) VALUES(?,?,?,?)')
-        .run(site.id,cycle,now,actor);
+      db.prepare('INSERT INTO collections(site,cycle_id,time,actor,before_count) VALUES(?,?,?,?,?)')
+        .run(site.id,cycle,now,actor,beforeCount);
+      trust.confirmCollection(db,site,beforeCount,now);
       db.prepare('UPDATE reports SET active=0 WHERE site=?').run(site.id);
       save(next);
     });

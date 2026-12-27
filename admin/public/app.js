@@ -243,14 +243,26 @@ function edit(lat,lon,p={}){
    info.textContent='Последний вывоз: '+last+' · Наблюдений: '+(p.report_count??0)
    $('#fields').append(info)
    if(state.name==='admin'){
+     const label=document.createElement('label')
+     label.textContent='Полных баков до вывоза по данным водителя'
+     const count=document.createElement('input')
+     count.type='number'
+     count.min='0'
+     count.max=String(p.total_capacity)
+     count.placeholder='Не сообщено · без начисления доверия'
+     label.append(count)
+     $('#fields').append(label)
      const button=document.createElement('button')
      button.type='button'
      button.textContent='Зафиксировать полный вывоз'
      button.onclick=async()=>{
-       if(!confirm('Водитель подтвердил полный вывоз с площадки №'+p.id+'? Начнётся новый цикл, заполненность станет 0 из '+p.total_capacity+'.'))return
+       if(!count.reportValidity())return
+       const before_count=count.value===''?null:count.valueAsNumber
+       const detail=before_count===null?'Без начисления доверия.':'До вывоза полных баков: '+before_count+'. Совпавшие отметки получат до 3 баллов доверия.'
+       if(!confirm('Водитель подтвердил полный вывоз с площадки №'+p.id+'? '+detail+' Начнётся новый цикл, заполненность станет 0 из '+p.total_capacity+'.'))return
        button.disabled=true
        try{
-         await api('collection',{id:p.id,revision:p.revision??0})
+         await api('collection',{id:p.id,revision:p.revision??0,before_count})
          $('dialog').close()
          await refresh()
          toast('Полный вывоз зарегистрирован')
@@ -366,7 +378,7 @@ function trustPanel(root,reset){
  <div class="filters"><button id="prev">← Назад</button><span id="range"></span><button id="next">Далее →</button></div></section>`
  const list=$('#trust-list'),tab=$('#trust-tab'),query=$('#trust-search')
  const labels={manual:'Корректировка администратором',staff:'Подтверждено сотрудником',false_report:'Ложная отметка',abuse:'Систематический обман',
-  verified:'Подтверждение почты',peer:'Совпадение отметок',rate:'Более 6 отметок в минуту'}
+  verified:'Подтверждение почты',peer:'Совпадение отметок',driver:'Подтверждено водителем до вывоза',rate:'Более 6 отметок в минуту'}
  const amounts={staff:'+5',false_report:'−5',abuse:'−20'}
  let offset=0,seq=0,wait
  async function load(){
@@ -395,7 +407,12 @@ function trustPanel(root,reset){
       cell((labels[r.reason]||r.reason)+(r.delta==null?'':' · '+(r.delta>0?'+':'')+r.delta)+(r.report?' · Отметка №'+r.report:''))
       continue
     }
-    cell((r.beforeCount??'?')+' → '+r.afterCount)
+    const reportCell=cell((r.beforeCount??'?')+' → '+r.afterCount)
+    if(r.weight!=null){
+      const base=document.createElement('small')
+      base.textContent='Исходный вес ×'+r.weight.toLocaleString('ru-RU')
+      reportCell.append(base)
+    }
     const action=cell(r.verdict?labels[r.verdict]:'')
     if(r.verdict)continue
     const btn=document.createElement('button')
@@ -441,7 +458,7 @@ function residentsPanel(root,reset){
  if(!reset && root.refreshResidents && $('#residents')){root.refreshResidents();return}
  const faces=['🌱','🌲','🦊','🐻','🦉','🌍']
  const labels={block:'Блокировка',unblock:'Разблокировка',revoke:'Завершение всех сеансов',adjust:'Корректировка доверия',
-  manual:'Ручная корректировка',peer:'Совпадение отметок',verified:'Подтверждение почты',staff:'Подтверждено сотрудником',
+  manual:'Ручная корректировка',peer:'Совпадение отметок',driver:'Подтверждено водителем до вывоза',verified:'Подтверждение почты',staff:'Подтверждено сотрудником',
   false_report:'Ложная отметка',abuse:'Систематический обман'}
  const date=t=>t?new Date(t).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Нет данных'
  const until=t=>t===-1?'Бессрочно':t?'До '+date(t):'Доступ открыт'

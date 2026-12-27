@@ -178,6 +178,7 @@ test('legacy migration, profile, reports, restart and mail', async t=>{
   assert.deepEqual(p.history.map(h=>[h.beforeCount,h.afterCount]),[[2,4],[1,2]]);
   assert.equal((await (await api('get_points')).json())[0].fuel_count,4);
   assert.equal(p.trust,30);
+  assert.equal(p.trustWeight,1);
   const password='new-example-pass';
   const other=await (await api('api/auth/register',{email:'b@example.org',password})).json();
   assert.equal((await (await api('api/profile',undefined,other.token)).json()).total,0);
@@ -187,7 +188,7 @@ test('legacy migration, profile, reports, restart and mail', async t=>{
   const status=(await (await api('get_points')).json())[0];
   assert.deepEqual([status.confidence,status.support,status.ownCount],['high',2,4]);
   assert.equal((await (await api('api/profile',undefined,other.token)).json()).total,1);
-  assert.equal((await (await api('api/profile')).json()).trust,32);
+  assert.equal((await (await api('api/profile')).json()).trust,31);
   const db=new (require('node:sqlite').DatabaseSync)(file+'.sqlite');
   try {
     const verify={purpose:'verify',email};
@@ -217,17 +218,19 @@ test('legacy migration, profile, reports, restart and mail', async t=>{
   }
   assert.equal((await api('api/profile')).status,401);
   const login=await (await api('api/auth/login',{email,password})).json();
-  assert.equal((await (await api('api/profile',undefined,login.token)).json()).trust,35);
+  assert.equal((await (await api('api/profile',undefined,login.token)).json()).trust,34);
 });
 
 test('trust weights and disagreement',()=>{
   const {weight,consensus}=require('./trust');
-  assert.deepEqual([0,20,40,60,80,100].map(weight),[2,5,10,15,20,20]);
+  assert.deepEqual([0,19,20,39,40,59,60,79,80,100].map(weight),[0.5,0.5,1,1,1.3,1.3,1.6,1.6,2,2]);
   const vote=(afterCount,score)=>({afterCount,weight:weight(score)});
   assert.deepEqual(consensus([vote(1,30),vote(4,62),vote(4,75)],1),
     {fuel_count:4,support:2,confidence:'high'});
   assert.equal(consensus([vote(1,30),vote(4,30)],4).confidence,'conflict');
-  assert.equal(consensus([vote(1,80),vote(4,30),vote(4,30)],4).fuel_count,1);
+  const tied=consensus([vote(1,80),vote(4,30),vote(4,30)],4);
+  assert.deepEqual(tied,{fuel_count:4,support:2,confidence:'conflict'});
+  assert.equal(consensus([vote(1,80),vote(4,30),vote(4,30),vote(4,30)],1).confidence,'high');
 });
 
 test('trust persistence, anti-spam, expiry and operator decisions',t=>{
@@ -240,7 +243,7 @@ test('trust persistence, anti-spam, expiry and operator decisions',t=>{
   const now=Date.now();
   const point={id:1,fuel_count:2};
   const score=email=>db.prepare('SELECT trust FROM users WHERE email=?').get(email).trust;
-  for(const email of ['a','b','c','d','e','f','g']){
+  for(const email of ['a','b','c','d','e','f','g','h','i','j','k','l','m']){
     db.prepare("INSERT INTO users(email,salt,hash,sessions) VALUES(?,'s','h','[]')").run(email);
   }
   const vote=(email,count,site=1)=>trust.record(db,email,{...point,id:site},count,now);
@@ -250,8 +253,8 @@ test('trust persistence, anti-spam, expiry and operator decisions',t=>{
   vote('a',3);
   assert.equal(score('a'),30);
   vote('b',3);
-  assert.equal(score('a'),32);
-  assert.equal(score('b'),32);
+  assert.equal(score('a'),31);
+  assert.equal(score('b'),31);
   trust.record(db,'c',point,1,now+1000);
   const disputed=trust.inspect(db,point,now+1000);
   assert.equal(disputed.updatedAt,now);
@@ -261,8 +264,8 @@ test('trust persistence, anti-spam, expiry and operator decisions',t=>{
   assert.equal(trust.inspect(db,point,now+1000).support,2);
   assert.equal(trust.inspect(db,point,now+43201000).confidence,'stale');
   vote('a',3,2);vote('b',3,2);
-  assert.equal(score('a'),32);
-  for(const [i,user] of ['c','d','e','f','g'].entries()){
+  assert.equal(score('a'),31);
+  for(const [i,user] of ['c','d','e','f','g','h','i','j','k','l','m'].entries()){
     vote('a',2,i+3);
     vote(user,2,i+3);
   }
@@ -275,7 +278,7 @@ test('trust persistence, anti-spam, expiry and operator decisions',t=>{
   transaction(()=>trust.review(db,2,'false_report'));
   transaction(()=>trust.review(db,3,'abuse'));
   assert.equal(score('a'),40);
-  assert.equal(score('b'),12);
+  assert.equal(score('b'),11);
 });
 
 test('Russian verification email and secure SMTP settings', async()=>{
@@ -318,7 +321,7 @@ test('rejection clears count, keeps history and survives restart and expiry',t=>
 
 test('weighted minority cannot establish high confidence',()=>{
   const {consensus}=require('./trust');
-  const rows=[1,1,1,4,4].map(afterCount=>({afterCount,weight:afterCount===4?20:5}));
+  const rows=[1,1,1,4,4].map(afterCount=>({afterCount,weight:afterCount===4?2:1}));
   assert.equal(consensus(rows,1).confidence,'conflict');
 });
 
@@ -425,7 +428,7 @@ test('v5 migration clears rejected aggregates and preserves valid observations a
   const states=points.map(p=>require('./trust').inspect(migrated,p,now));
   assert.deepEqual(states.map(p=>[p.full_count,p.data_source]),[[null,'unknown'],[4,'resident'],[2,'legacy']]);
   assert.equal(migrated.prepare('SELECT count(*) n FROM reports').get().n,2);
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,6);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,7);
 });
 
 test('aging boundaries, weighted median, renewal, expiry and persistent history',t=>{
@@ -459,17 +462,17 @@ test('aging boundaries, weighted median, renewal, expiry and persistent history'
   const collection={id:2,fuel_count:0,collection_valid:true,last_collection_at:now,data_source:'collection'};
   assert.equal(trust.inspect(db,collection,now+720*minute-1).full_count,0);
   assert.equal(trust.inspect(db,collection,now+720*minute).full_count,null);
-  // Base weights 20 and 5. At 6h the older vote has weight 2 versus 4.5.
-  trust.record(db,'new',site,5,now+330*minute);
-  assert.equal(at(360*minute-1).full_count,3);
-  assert.equal(at(360*minute).full_count,5);
+  // At 4h, the older vote drops to 2 × 30% versus 1 × 90%.
+  trust.record(db,'new',site,5,now+210*minute);
+  assert.equal(at(240*minute-1).full_count,3);
+  assert.equal(at(240*minute).full_count,5);
   assert.equal(at(720*minute).report_count,1);
-  assert.equal(at(1050*minute).full_count,null);
+  assert.equal(at(930*minute).full_count,null);
   trust.record(db,'old',site,3,now+361*minute);
   assert.equal(at(361*minute).report_count,2);
   assert.equal(at(361*minute).full_count,3);
   assert.equal(db.prepare('SELECT count(*) n FROM reports').get().n,3);
-  assert.equal(db.prepare('SELECT weight FROM reports WHERE id=1').get().weight,20);
+  assert.equal(db.prepare('SELECT weight FROM reports WHERE id=1').get().weight,2);
   const custom=[[1,100],[2,80],[3,70],[4,50],[5,20],[6,5]];
   db.prepare("INSERT INTO settings(name,value) VALUES('aging',?)").run(JSON.stringify(custom));
   server.emit('close');
@@ -477,4 +480,72 @@ test('aging boundaries, weighted median, renewal, expiry and persistent history'
   assert.deepEqual(trust.aging(reopened),custom);
   assert.equal(trust.inspect(reopened,site,now+367*minute).confidence,'stale');
   assert.equal(reopened.prepare('SELECT count(*) n FROM reports').get().n,3);
+});
+
+test('driver confirmations distinguish zero, omission, mismatches, expiry and daily limits',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-driver-'));
+  const file=join(dir,'points.json');
+  const server=new (require('node:events').EventEmitter)();
+  t.after(()=>{server.emit('close');fs.unlinkSync(file+'.sqlite');fs.rmdirSync(dir)});
+  const {db,collect}=require('./database')(file,server);
+  const trust=require('./trust');
+  for(const name of ['resident','other'])
+    db.prepare("INSERT INTO users(email,salt,hash,sessions) VALUES(?,'s','h','[]')").run(name);
+  const score=()=>db.prepare("SELECT trust FROM users WHERE email='resident'").get().trust;
+  const now=Date.now();
+  const site=id=>({id,fuel_count:null,total_capacity:5,cycle_id:0});
+  const vote=(p,n,time=now)=>trust.record(db,'resident',p,n,time);
+  const confirm=(p,n,time=now)=>collect([p],p,time,'admin',n)[0];
+  vote(site(1),0);
+  confirm(site(1),null);
+  vote(site(2),3);
+  confirm(site(2),4);
+  vote(site(3),3,now-43200000);
+  confirm(site(3),3);
+  vote(site(4),3);
+  vote(site(4),2);
+  confirm(site(4),3);
+  assert.equal(score(),30);
+  vote(site(5),0);
+  const next=confirm(site(5),0);
+  assert.equal(score(),33);
+  vote(next,0);
+  const later=confirm(next,0);
+  assert.equal(score(),33);
+  vote(site(6),2);
+  trust.record(db,'other',site(6),2,now);
+  assert.equal(score(),34);
+  confirm(site(6),2);
+  assert.equal(score(),37);
+  vote(site(7),2);
+  confirm(site(7),2);
+  vote(site(8),1);
+  confirm(site(8),1);
+  assert.equal(score(),40);
+  vote(later,1,now+86400000);
+  confirm(later,1,now+86400000);
+  assert.equal(score(),43);
+  assert.deepEqual(db.prepare('SELECT before_count FROM collections ORDER BY rowid LIMIT 5')
+    .all().map(r=>r.before_count),[null,4,3,3,0]);
+});
+
+test('v7 translates all five saved categories only once without changing trust',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-v7-'));
+  const file=join(dir,'points.json');
+  const server=new (require('node:events').EventEmitter)();
+  t.after(()=>{server.emit('close');fs.unlinkSync(file+'.sqlite');fs.rmdirSync(dir)});
+  const open=require('./database');
+  const {db}=open(file,server);
+  db.exec(`ALTER TABLE collections DROP COLUMN before_count;
+    INSERT INTO users(email,salt,hash,sessions,trust) VALUES('a','s','h','[]',93);
+    PRAGMA user_version=6`);
+  for (const w of [2,5,10,15,20]) db.prepare(
+    "INSERT INTO reports(email,site,weight) VALUES('a',1,?)").run(w);
+  for (let i=0;i<2;i++){
+    server.emit('close');
+    const migrated=open(file,server).db;
+    assert.deepEqual(migrated.prepare('SELECT weight FROM reports ORDER BY id').all().map(r=>r.weight),
+      [0.5,1,1.3,1.6,2]);
+    assert.equal(migrated.prepare('SELECT trust FROM users').get().trust,93);
+  }
 });

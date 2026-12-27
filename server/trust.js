@@ -24,7 +24,13 @@ function freshness(steps,age) {
 }
 
 function weight(score) {
-  return [2,5,10,15,20][Math.min(4,Math.floor(score/20))];
+  return [0.5,1,1.3,1.6,2][Math.min(4,Math.floor(score/20))];
+}
+
+function legacyWeight(value) {
+  const level=[2,5,10,15,20].indexOf(value);
+  if (level<0) throw Error('Unknown legacy report weight');
+  return weight(20*level);
 }
 
 function migrate(db) {
@@ -66,8 +72,13 @@ function votes(db,site,now,steps=aging(db)) {
   const lifetime=steps.at(-1)[0]*MINUTE;
   const rows=db.prepare(`SELECT * FROM reports WHERE site=? AND active=1 AND time>? AND time<=?
     ORDER BY afterCount,id`).all(site,now-lifetime,now);
-  // Integer percentages keep exact ties exact. Never overwrite the stored base weight.
-  for (const row of rows) row.weight *= freshness(steps,now-row.time);
+  // Read-only beta databases can still use the pre-v7 weight scale.
+  const legacy=rows.length && db.prepare('PRAGMA user_version').get().user_version<7;
+  for (const row of rows) {
+    const base=legacy ? legacyWeight(row.weight) : row.weight;
+    // Thousandths keep ties exact, including fractional weights and percent aging.
+    row.weight=Math.round(base*10)*freshness(steps,now-row.time);
+  }
   return rows;
 }
 
@@ -135,6 +146,25 @@ function check(db,email,site,count,now=Date.now()) {
   return 429;
 }
 
+// Automatic rewards share a rolling 24-hour limit. Staff decisions are independent.
+function reward(db,report,reason,amount,now,peer=null) {
+  const recent=db.prepare(`SELECT 1 FROM trust_events WHERE email=? AND reason=?
+    AND (report=? OR (time>? AND (site=? OR peer=?)))`)
+    .get(report.email,reason,report.id,now-DAY,report.site,peer);
+  if (recent) return;
+  const gain=db.prepare(`SELECT coalesce(sum(delta),0) n FROM trust_events
+    WHERE email=? AND time>? AND reason IN ('peer','driver')`).get(report.email,now-DAY).n;
+  if (gain<10) adjust(db,report.email,reason,Math.min(amount,10-gain),report,peer,now);
+}
+
+function confirmCollection(db,site,count,now) {
+  if (count==null) return;
+  for (const report of votes(db,site.id,now)) {
+    if (report.cycle_id===(site.cycle_id??0) && report.afterCount===count)
+      reward(db,report,'driver',3,now);
+  }
+}
+
 function record(db,email,point,count,now=Date.now()) {
   const recent = db.prepare('SELECT 1 FROM reports WHERE email=? AND site=? AND time>? AND score=1')
     .get(email,point.id,now-DAY);
@@ -149,13 +179,7 @@ function record(db,email,point,count,now=Date.now()) {
     for (const report of matching) {
       const peer = matching.find(r=>r.email!==report.email &&
         (r.email===email || report.email===email));
-      if (!peer) continue;
-      const awarded = db.prepare(`SELECT 1 FROM trust_events WHERE email=? AND reason='peer'
-        AND (report=? OR (time>? AND (site=? OR peer=?)))`)
-        .get(report.email,report.id,now-DAY,point.id,peer.email);
-      const gain = db.prepare("SELECT coalesce(sum(delta),0) n FROM trust_events WHERE email=? AND time>? AND reason='peer'")
-        .get(report.email,now-DAY).n;
-      if (!awarded && gain<10) adjust(db,report.email,'peer',2,report,peer.email,now);
+      if (peer) reward(db,report,'peer',1,now,peer.email);
     }
   }
   return result.fuel_count;
@@ -188,4 +212,4 @@ function review(db,id,reason,actor='CLI') {
   require('./residents').audit(db,actor,row.email,reason,reason,before,Math.max(0,Math.min(100,before+amount)),id);
 }
 
-module.exports = {aging,validAging,freshness,migrate,adjust,inspect,check,record,review,consensus,weight};
+module.exports = {legacyWeight,confirmCollection,aging,validAging,freshness,migrate,adjust,inspect,check,record,review,consensus,weight};

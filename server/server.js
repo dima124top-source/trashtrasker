@@ -63,7 +63,7 @@ function createTracker(file, keys, mailer) {
     if (!['pending','all','flags','events'].includes(tab) || typeof q!=='string' ||
         q.length>254 || typeof offset!=='string' || !/^\d{1,8}$/.test(offset)) return res.sendStatus(400);
     const source = tab==='flags' ? 'flags' : tab==='events' ? 'trust_events' : 'reports';
-    const fields = source==='reports' ? 'r.beforeCount,r.afterCount,r.verdict' :
+    const fields = source==='reports' ? 'r.beforeCount,r.afterCount,r.verdict,r.weight' :
       source==='flags' ? 'r.reason' : 'r.reason,r.delta,r.report';
     const search=q.trim().replace(/^#/,'').replace(/^№/,'').toLowerCase();
     const rows=storage.db.prepare(`SELECT r.id,r.site,r.email,r.time,u.name,u.trust,${fields}
@@ -132,12 +132,14 @@ function createTracker(file, keys, mailer) {
 
   // The private panel records a driver's confirmation. Residents cannot close a cycle.
   app.post('/admin/trust/collection',(req,res)=>{
-    const {id,revision}=req.body??{};
+    const {id,revision,before_count=null}=req.body??{};
     if (!Number.isSafeInteger(id) || !Number.isSafeInteger(revision)) return res.sendStatus(400);
     const site=points.find(p=>p.id===id);
     if (!site) return res.sendStatus(404);
     if (site.missing || revision!==(site.revision??0)) return res.sendStatus(409);
-    points=storage.collect(points,site,Date.now(),'admin');
+    if (before_count!==null && (!Number.isSafeInteger(before_count) ||
+        before_count<0 || before_count>site.total_capacity)) return res.sendStatus(400);
+    points=storage.collect(points,site,Date.now(),'admin',before_count);
     io.emit('points_updated');
     res.sendStatus(204);
   });

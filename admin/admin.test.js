@@ -144,7 +144,13 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   assert.equal(recalculated.validUntil-current.updatedAt,720*60000)
   assert.ok(current.updatedAt>0)
   assert.equal(current.fuel_count,1)
-  assert.equal((await call('collection',{id:current.id,revision:current.revision})).status,204)
+  const confirmation={id:current.id,revision:current.revision}
+  for(const before_count of [-1,6,1.2,'1'])
+    assert.equal((await call('collection',{...confirmation,before_count})).status,400)
+  assert.equal((await call('collection',{...confirmation,before_count:1})).status,204)
+  assert.equal((await call('collection',{...confirmation,before_count:1})).status,409)
+  const events=(await (await call('trust?tab=events')).json()).rows
+  assert.deepEqual(events.filter(r=>r.reason==='driver').map(r=>r.delta),[3])
   const collected=(await (await call('state')).json()).points[0]
   assert.equal(collected.confidence,'collected')
   assert.equal(collected.full_count,0)

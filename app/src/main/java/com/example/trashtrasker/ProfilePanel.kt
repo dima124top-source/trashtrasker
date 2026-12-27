@@ -84,6 +84,9 @@ internal class ProfilePanel(private val host: MainActivity) : LinearLayout(host)
         p.trust?.let { trust ->
             val level = listOf("Низкое доверие","Новичок","Участник","Надёжный","Эксперт")[(trust/20).coerceIn(0,4)]
             card.addView(label("Доверие  $trust / 100  ·  $level",17,true))
+            p.trustWeight?.let { weight ->
+                card.addView(label("Вес новой отметки: ×" + weight.toString().replace('.', ','), 14))
+            }
             card.addView(ProgressBar(host,null,android.R.attr.progressBarStyleHorizontal).apply {
                 max = 100
                 progress = trust
@@ -93,6 +96,7 @@ internal class ProfilePanel(private val host: MainActivity) : LinearLayout(host)
                 val changes = p.events.orEmpty().joinToString("\n") { event ->
                     val reason = when(event.reason) {
                         "peer" -> "Совпадение отметок"
+                        "driver" -> "Водитель подтвердил число баков"
                         "verified" -> "Почта подтверждена"
                         "staff" -> "Проверено сотрудником"
                         "false_report" -> "Ложная отметка"
@@ -104,7 +108,7 @@ internal class ProfilePanel(private val host: MainActivity) : LinearLayout(host)
                     "$date   ${if(event.delta>0) "+" else ""}${event.delta}   $reason$site"
                 }
                 AlertDialog.Builder(host).setTitle("Доверие к отметкам")
-                    .setMessage("Старт — 30 баллов. Чем выше доверие, тем больше вес вашей отметки. За совпадение с другим жителем — до 2 баллов, максимум 10 за сутки. Расхождения сами по себе не снижают доверие.\n\n"+changes.ifBlank { "Изменений пока нет" })
+                    .setMessage("Старт — 30 баллов. Вес отметки зависит от доверия при отправке и снижается со временем.\n\nСовпадение с жителями: +1. Подтверждение водителем до вывоза: +3. Вместе до 10 баллов за 24 часа.\n\nПодтверждение почты: +3. Проверка сотрудником: +5. Ложная отметка: −5. Систематический обман: −20. Обычное расхождение не снижает доверие.\n\n"+changes.ifBlank { "Изменений пока нет" })
                     .setPositiveButton("Понятно",null).show()
             })
         }
