@@ -105,7 +105,7 @@ function consensus(rows,previous) {
 function dispatch({confidence,full_count,total_capacity,freshnessPercent:age}) {
   if (confidence==='conflict') return 'clarify';
   if (!Number.isFinite(age) || age<=0 || age>100 || full_count==null) return 'recheck';
-  if (confidence==='pending') return 'clarify';
+  if (confidence==='pending' || confidence==='partial') return 'clarify';
   if (confidence!=='high' && confidence!=='collected') return 'recheck';
   if (age<50) return 'refresh';
   if (full_count<total_capacity) return 'space';
@@ -122,7 +122,7 @@ function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
     last_report_at:null,report_count:rows.length,support:0,validUntil:0,updatedAt:0};
   function result(count,source,confidence,fields={}) {
     const site={...state,full_count:count,fuel_count:count,data_source:source,confidence,...fields};
-    return {...site,dispatch:dispatch(site)};
+    return {...site,dispatch:site.collection_issue?'clarify':dispatch(site)};
   }
   if (!rows.length) {
     const last = db.prepare(`SELECT afterCount,time FROM reports WHERE site=? AND active=1
@@ -133,7 +133,8 @@ function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
     if (point.collection_valid && state.last_collection_at!=null && ['resident','collection'].includes(point.data_source)) {
       const time=state.last_collection_at;
       const percent=freshness(steps,now-time);
-      return result(percent?0:null,'collection',percent?'collected':'stale',{
+      const left=point.remaining??0;
+      return result(percent?left:null,'collection',percent?(left?'partial':'collected'):'stale',{
         updatedAt:time,validUntil:time+lifetime,freshnessPercent:percent,nextChangeAt:percent?nextChange(time):0
       });
     }

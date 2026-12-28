@@ -27,6 +27,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.trashtrasker.api.RetrofitClient
 import com.example.trashtrasker.api.ReportRequest
+import com.example.trashtrasker.api.FullCollection
 import com.example.trashtrasker.databinding.ActivityMainBinding
 import com.example.trashtrasker.models.MapPoint
 import com.example.trashtrasker.viewmodel.MapViewModel
@@ -41,11 +42,12 @@ class MapManager(
     private val activity: AppCompatActivity,
     private val binding: ActivityMainBinding,
     private val viewModel: MapViewModel,
-    private val firstLaunch: Boolean
+    private val firstLaunch: Boolean,
+    private val driver: Boolean
 ) : DefaultLifecycleObserver {
     private var map: MapLibreMap? = null
     private var dialog: android.app.Dialog? = null
-    private val pages = TrackerPages(activity, binding, { redraw() }) { feature ->
+    private val pages = TrackerPages(activity, binding, driver, { redraw() }) { feature ->
         val p = feature.geometry() as Point
         map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(p.latitude(),p.longitude()),16.0))
         if (feature.hasProperty("osm")) showOsmSite(feature)
@@ -76,7 +78,7 @@ class MapManager(
                 binding.pins.controller = controller
                 controller.addOnCameraMoveListener { binding.pins.postInvalidateOnAnimation() }
                 controller.addOnCameraIdleListener { binding.pins.invalidate() }
-                controller.addOnMapLongClickListener { position ->
+                if (!driver) controller.addOnMapLongClickListener { position ->
                     dialog?.dismiss()
                     dialog = editor.open(position.latitude, position.longitude)
                     true
@@ -260,6 +262,7 @@ class MapManager(
 
     private fun MapPoint.statusLabel() = when (confidence) {
         "unknown" -> "Заполненность неизвестна"
+        "partial" -> "Частичный вывоз"
         "collected" -> "Полный вывоз подтверждён"
         "high" -> "Подтверждено жителями"
         "pending" -> "Требуется подтверждение"
@@ -274,16 +277,17 @@ class MapManager(
     private fun updateMarkers(points: List<MapPoint>) {
         // MapLibre can round coordinates when reading rendered features.
         val distance = FloatArray(1)
-        val candidates = osmSites.filter { feature ->
+        val candidates = if (driver) emptyList() else osmSites.filter { feature ->
             val p = feature.geometry() as Point
             points.none { site ->
                 Location.distanceBetween(p.latitude(), p.longitude(), site.lat, site.lng, distance)
                 distance[0] < 1f
             }
         }
-        val features = candidates + points.map { point ->
+        val features = candidates + points.filterNot { driver && it.missing }.map { point ->
             Feature.fromGeometry(Point.fromLngLat(point.lng, point.lat)).apply {
                 addNumberProperty("site", point.id)
+                if (driver) addStringProperty("dispatch", point.dispatch ?: "")
                 if (!point.missing) addStringProperty("confidence", point.confidence ?: "stale")
                 addStringProperty("detail", if (point.missing) "Площадка отсутствует"
                     else if (point.fullCount == null) "${point.statusLabel()} · Баков: ${point.totalCapacity}"
@@ -327,10 +331,12 @@ class MapManager(
         dialog?.dismiss()
         val current = viewModel.pointsState.value.find { it.id == id } ?: return
         if (current.missing) {
+            if (driver) return
             dialog = editor.open(current.lat, current.lng, current)
             return
         }
         val view = activity.layoutInflater.inflate(R.layout.marker_window, null)
+        if (driver) view.findViewById<View>(R.id.edit_site).visibility = View.GONE
         view.findViewById<Button>(R.id.edit_site).setOnClickListener {
             val latest = viewModel.pointsState.value.find { it.id == id } ?: return@setOnClickListener
             dialog?.dismiss()
@@ -365,7 +371,8 @@ class MapManager(
         val slider = view.findViewById<SeekBar>(R.id.tank_seekbar)
         strip.choose = { slider.progress = it }
         val description = view.findViewById<TextView>(R.id.bubble_description)
-        view.findViewById<TextView>(R.id.bubble_title).text = "Площадка №$id"
+        view.findViewById<TextView>(R.id.bubble_title).text =
+            if (driver) "Вывоз · Площадка №$id" else "Площадка №$id"
         val minus = view.findViewById<Button>(R.id.minus)
         val plus = view.findViewById<Button>(R.id.plus)
         val save = view.findViewById<Button>(R.id.btn_tank_full)
@@ -401,6 +408,13 @@ class MapManager(
             strip.visibility = if (selected) View.VISIBLE else View.GONE
             minus.isEnabled = count > 0
             plus.isEnabled = count < slider.max
+            if (driver) {
+                val action = collectionAction(saving, viewModel.sync.value.online, nearby, tooFar)
+                save.text = action.label
+                save.isEnabled = action == CollectionAction.READY
+                problem.isEnabled = !saving
+                return
+            }
             save.isEnabled = !editing || (nearby && selected && !saving && count != own)
             if (!editing) {
                 save.text = "Указать заполненность"
@@ -435,9 +449,72 @@ class MapManager(
         view.findViewById<Button>(R.id.empty).setOnClickListener { chooseCount(0) }
         view.findViewById<Button>(R.id.half).setOnClickListener { chooseCount(((slider.max + 1L) / 2).toInt()) }
         view.findViewById<Button>(R.id.full).setOnClickListener { chooseCount(slider.max) }
+        var prompt: androidx.appcompat.app.AlertDialog? = null
+        fun confirmCollection(site: MapPoint, result: VisitResult) {
+            if (saving || !popup.isShowing) return
+            val latest = viewModel.pointsState.value.find { it.id == id }
+            if (latest == null || latest.missing || latest.revision != site.revision) {
+                message("Данные площадки изменились. Проверьте их ещё раз")
+                return
+            }
+            if (!viewModel.sync.value.online) {
+                message("Нет связи. Вывоз не отправлен")
+                return
+            }
+            val fix = bestLocation()
+            val distance = FloatArray(1)
+            if (fix == null || !fix.usable()) {
+                message("Дождитесь точных координат и повторите подтверждение")
+                return
+            }
+            Location.distanceBetween(fix.latitude, fix.longitude, site.lat, site.lng, distance)
+            if (distance[0] > 100f) {
+                message("Подойдите к площадке на 100 м или ближе")
+                return
+            }
+            val request = FullCollection(id, site.revision, result.before, fix.latitude, fix.longitude,
+                fix.accuracy, fix.ageNs() / 1_000_000L, result.outcome, result.emptied, result.reason)
+            saving = true
+            popup.setCancelable(false)
+            popup.behavior.isDraggable = false
+            render(slider.progress)
+            activity.lifecycleScope.launch {
+                val code = try {
+                    RetrofitClient.getApiService(activity).collect(request).code()
+                } catch (_: java.io.IOException) { null }
+                message(when (code) {
+                    204 -> when (result.outcome) {
+                        "failed" -> "Причина передана диспетчеру"
+                        "partial" -> "Частичный вывоз сохранён"
+                        else -> "Полный вывоз с площадки №$id подтверждён"
+                    }
+                    401 -> "Сеанс завершён. Войдите заново"
+                    403 -> "Нет прав на подтверждение вывоза"
+                    404 -> "Площадка или функция вывоза недоступна"
+                    409 -> "Данные изменились. Проверьте площадку заново"
+                    422 -> "Проверьте точность GPS и расстояние до площадки"
+                    else -> "Нет подтверждения от сервера. Проверьте статус перед повтором"
+                })
+                viewModel.fetchMarkers(id)
+                if (code == 422) {
+                    saving = false
+                    popup.setCancelable(true)
+                    popup.behavior.isDraggable = true
+                    render(slider.progress)
+                } else popup.dismiss()
+            }
+        }
         save.apply {
             setOnClickListener {
                 val point = viewModel.pointsState.value.find { it.id == id } ?: return@setOnClickListener
+                if (driver) {
+                    if (!saving && prompt?.isShowing != true) {
+                        prompt = collectionPrompt(activity, point, pages.address(point.lat, point.lng)) {
+                            confirmCollection(point, it)
+                        }
+                    }
+                    return@setOnClickListener
+                }
                 if (!editing) {
                     editing = true
                     controls.visibility = View.VISIBLE
@@ -592,7 +669,15 @@ class MapManager(
                 }
             }
         }
-        popup.setOnDismissListener { job.cancel(); distanceJob.cancel() }
+        val syncJob = if (driver) activity.lifecycleScope.launch {
+            viewModel.sync.collect { render(slider.progress) }
+        } else null
+        popup.setOnDismissListener {
+            prompt?.dismiss()
+            syncJob?.cancel()
+            job.cancel()
+            distanceJob.cancel()
+        }
     }
 
     override fun onStart(owner: LifecycleOwner) = binding.mapView.onStart()

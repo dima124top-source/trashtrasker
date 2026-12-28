@@ -449,7 +449,7 @@ test('v5 migration clears rejected aggregates and preserves valid observations a
   const states=points.map(p=>require('./trust').inspect(migrated,p,now));
   assert.deepEqual(states.map(p=>[p.full_count,p.data_source]),[[null,'unknown'],[4,'resident'],[2,'legacy']]);
   assert.equal(migrated.prepare('SELECT count(*) n FROM reports').get().n,2);
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,9);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,10);
 });
 
 test('dispatch distinguishes absolute freshness from agreement and capacity',()=>{
@@ -741,11 +741,45 @@ test('role changes revoke sessions and limit staff operations by role',async t=>
     assert.equal((await api(people,key,change)).status,409);
     change.version++;
     assert.equal((await api('api/auth/me',token)).status,401);
-    token=(await (await api('api/auth/login',key,account)).json()).token;
+    const signedIn=await (await api('api/auth/login',key,account)).json();
+    token=signedIn.token;
+    assert.equal(signedIn.role,role);
+    assert.equal((await (await api('api/auth/me',token)).json()).role,role);
     assert.equal((await (await api('api/profile',token)).json()).role,role);
     assert.equal((await api(people,token)).status,role==='admin'?200:403);
     assert.equal((await api('admin/trust/dispatch',token)).status,['admin','dispatcher'].includes(role)?200:403);
     if(role!=='admin')assert.equal((await api(people,token,{...change,role:'admin'})).status,403);
+    const payload={id:1,revision,actor:'fake',user_lat:58,user_lon:97,accuracy_m:50,fix_age_ms:30000,before_count:0};
+    const mobile='api/driver/collection';
+    if(role==='driver'){
+      for(const path of [mobile,'admin/trust/collection']){
+        for(const invalid of [{user_lat:undefined},{user_lat:58.002},{accuracy_m:51},{fix_age_ms:30001}]){
+          assert.equal((await api(path,token,{...payload,...invalid})).status,422);
+        }
+      }
+      assert.equal((await api(mobile,token,{...payload,before_count:6})).status,400);
+      assert.equal((await api(mobile,token,payload)).status,204);
+      assert.equal((await api(mobile,token,payload)).status,409);
+      const [site]=await (await api('get_points',token)).json();
+      assert.equal(site.full_count,0);
+      assert.equal(site.confidence,'collected');
+      assert.equal(site.cycle_id,1);
+      const visit='api/driver/visit';
+      const partial={...payload,revision:++revision,outcome:'partial',before_count:4,emptied:2};
+      for(const emptied of [0,4,5,null,1.5])
+        assert.equal((await api(visit,token,{...partial,emptied})).status,400);
+      assert.equal((await api(visit,token,partial)).status,204);
+      assert.equal((await api(visit,token,partial)).status,409);
+      const failed={...payload,revision:++revision,outcome:'failed',emptied:0};
+      assert.equal((await api(visit,token,failed)).status,400);
+      assert.equal((await api(visit,token,{...failed,reason:'access'})).status,204);
+      const [left]=await (await api('get_points',token)).json();
+      assert.deepEqual([left.full_count,left.confidence,left.cycle_id,left.collection_issue,left.dispatch],
+        [2,'partial',2,'access','clarify']);
+      revision++;
+      continue;
+    }
+    assert.equal((await api(mobile,token,payload)).status,403);
     const result=await api('admin/trust/collection',token,{id:1,revision,actor:'fake'});
     assert.equal(result.status,role==='resident'?403:204);
     revision++;
@@ -754,11 +788,18 @@ test('role changes revoke sessions and limit staff operations by role',async t=>
   assert.deepEqual(audit.map(r=>[r.previous,r.result]),[
     ['admin','resident'],['dispatcher','admin'],['driver','dispatcher'],['resident','driver']]);
   const db=new (require('node:sqlite').DatabaseSync)(file+'.sqlite',{readOnly:true});
-  try {assert.deepEqual(db.prepare('SELECT actor FROM collections').all().map(r=>r.actor),Array(3).fill(user.uid))}
+  try {
+    assert.deepEqual(db.prepare('SELECT actor FROM collections').all().map(r=>r.actor),Array(4).fill(user.uid));
+    const visits=db.prepare('SELECT * FROM collection_visits ORDER BY revision').all();
+    assert.equal(visits.length,5);
+    assert.deepEqual(visits.slice(0,3).map(v=>[v.outcome,v.emptied,v.reason,v.lat,v.lon]),
+      [['full',0,null,58,97],['partial',2,null,58,97],['failed',0,'access',58,97]]);
+    assert.equal(sites.get(db,1).collection_issue,undefined);
+  }
   finally {db.close()}
 });
 
-test('v8 accounts keep their roles and sessions during v9 migration',t=>{
+test('v8 accounts keep their roles and sessions during v10 migration',t=>{
   const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-v9-'));
   const file=join(dir,'points.json');
   const server=new (require('node:events').EventEmitter)();
@@ -774,7 +815,7 @@ test('v8 accounts keep their roles and sessions during v9 migration',t=>{
   const migrated=open(file,server).db;
   const user=migrated.prepare('SELECT role,sessions FROM users').get();
   assert.deepEqual([user.role,user.sessions],['driver','[{}]']);
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,9);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,10);
   assert.equal(fs.readdirSync(file+'.backups').length,1);
   assert.throws(()=>migrated.exec("UPDATE users SET role='unknown'"),/CHECK/);
 });

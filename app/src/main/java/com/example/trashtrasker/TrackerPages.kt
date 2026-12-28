@@ -16,6 +16,7 @@ import kotlin.math.*
 internal class TrackerPages(
     private val a: AppCompatActivity,
     private val b: ActivityMainBinding,
+    private val driver: Boolean,
     private val redraw: () -> Unit,
     private val select: (Feature) -> Unit
 ) {
@@ -75,7 +76,11 @@ internal class TrackerPages(
     }
     private fun value(f:Feature) = f.getStringProperty("icon").removePrefix("bin-").toInt()
     fun filtered() = features.filter {
-        when(filter) { 1 -> value(it)==100; 2 -> value(it)==-1; else -> true }
+        if (driver) when(filter) {
+            1 -> it.getStringProperty("dispatch") == "route"
+            2 -> it.getStringProperty("confidence") == "collected"
+            else -> true
+        } else when(filter) { 1 -> value(it)==100; 2 -> value(it)==-1; else -> true }
     }
     fun update(items:List<Feature>) {
         features = items
@@ -103,7 +108,8 @@ internal class TrackerPages(
     }
     private fun chips(parent:LinearLayout) {
         val line = LinearLayout(a)
-        listOf("Все","Полные","На проверке").forEachIndexed { index,title ->
+        val filters = if (driver) listOf("Все","К вывозу","Вывезено") else listOf("Все","Полные","На проверке")
+        filters.forEachIndexed { index,title ->
             val selected = index==filter
             val chip = text(title,13,true,if(selected) Color.WHITE else ink).apply {
                 gravity = Gravity.CENTER
@@ -165,7 +171,7 @@ internal class TrackerPages(
 
     private fun mapControls() {
         b.mapControls.removeAllViews()
-        val search = text("Богучаны",18,true).apply {
+        val search = text(if (driver) "Водитель · Богучаны" else "Богучаны",18,true).apply {
             background = round(Color.WHITE,19)
             setPadding(dp(16),0,dp(16),0)
             elevation = dp(4).toFloat()

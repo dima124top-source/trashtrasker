@@ -17,7 +17,7 @@ function snapshot(db,target) {
 function beforeMigration(db,file) {
   const dir=file+'.backups';
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
-  snapshot(db,join(dir,'pre-v9-'+Date.now()+'-'+randomUUID()+'.sqlite'));
+  snapshot(db,join(dir,'pre-v10-'+Date.now()+'-'+randomUUID()+'.sqlite'));
 }
 
 function daily(db,dir,now=new Date()) {

@@ -58,6 +58,7 @@ function createTracker(file, keys, mailer, backupDir) {
     if (role!=='admin' && !(role==='dispatcher' && (dispatch || collect)) &&
         !(role==='driver' && collect)) return res.sendStatus(403);
     req.actor=panel ? 'admin' : user.uid;
+    req.actorRole=role;
     next();
   });
   require('./residents').routes(app,storage,io);
@@ -127,17 +128,41 @@ function createTracker(file, keys, mailer, backupDir) {
   }
 
   // The authenticated actor is recorded with the collection.
-  app.post('/admin/trust/collection',(req,res)=>{
+  app.post(['/api/driver/collection','/api/driver/visit'],(req,res,next)=>{
+    const user=session(req);
+    if (user?.role!=='driver') return res.sendStatus(403);
+    req.actor=user.uid;
+    req.actorRole=user.role;
+    next();
+  },collect);
+  app.post('/admin/trust/collection',collect);
+  function collect(req,res) {
     const {id,revision,before_count=null}=req.body??{};
     if (!Number.isSafeInteger(id) || !Number.isSafeInteger(revision)) return res.sendStatus(400);
     const site=sites.get(storage.db,id);
     if (!site) return res.sendStatus(404);
     if (site.missing || revision!==(site.revision??0)) return res.sendStatus(409);
+    // Both mobile and legacy driver requests must pass the same location checks.
+    if (req.actorRole==='driver') {
+      const {user_lat,user_lon,accuracy_m,fix_age_ms}=req.body;
+      if (!coordinates(user_lat,user_lon) || !Number.isFinite(accuracy_m) ||
+          accuracy_m<0 || accuracy_m>50 || !Number.isSafeInteger(fix_age_ms) ||
+          fix_age_ms<0 || fix_age_ms>30000) return res.sendStatus(422);
+      if (distance(site,user_lat,user_lon)>100) return res.sendStatus(422);
+    }
     if (before_count!==null && (!Number.isSafeInteger(before_count) ||
         before_count<0 || before_count>site.total_capacity)) return res.sendStatus(400);
-    storage.collect(site,Date.now(),req.actor,before_count);
+    const {outcome=req.path==='/api/driver/visit'?null:'full',emptied=before_count,reason=null}=req.body;
+    if(!['full','partial','failed'].includes(outcome) ||
+       (outcome==='partial' && (!Number.isSafeInteger(emptied)||emptied<1||emptied>=before_count)) ||
+       (outcome==='full' && emptied!==before_count) ||
+       (outcome==='failed' && (emptied!==0 || !['access','damage','truck','other'].includes(reason))) ||
+       (outcome!=='failed' && reason!==null)) return res.sendStatus(400);
+    storage.collect(site,Date.now(),req.actor,before_count,{
+      outcome,emptied,reason,fix:req.actorRole==='driver'?req.body:undefined
+    });
     changedSite(res,id);
-  });
+  }
 
   app.post('/api/site-issues',(req,res)=>{
     const user=session(req);

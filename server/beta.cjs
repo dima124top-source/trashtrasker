@@ -6,7 +6,7 @@ if (!/^[a-f0-9]{64}$/.test(key)) throw Error('Invalid invite')
 const server = createTracker('points.json', [randomBytes(32).toString('hex')])
 const routes = new Set([
   'GET /health','POST /api/site-issues','GET /get_points','POST /save_site','POST /update_fuel','POST /api/reports',
-  'GET /api/profile','POST /api/profile','GET /api/auth/me',
+  'GET /api/profile','POST /api/profile','GET /api/auth/me','POST /api/driver/collection','POST /api/driver/visit',
   'POST /api/auth/login','POST /api/auth/register','POST /api/auth/logout',
   'POST /api/auth/code','POST /api/auth/confirm',
   'GET /socket.io/','POST /socket.io/'

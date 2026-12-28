@@ -27,8 +27,18 @@ data class SiteRequest(
 )
 
 data class Credentials(val email: String, val password: String)
-data class Account(val email: String)
-data class Session(val email: String, val token: String)
+data class Account(val email: String, val role:String? = null)
+data class Session(val email: String, val token: String, val role:String? = null)
+
+data class FullCollection(
+    val id:Int, val revision:Int,
+    @SerializedName("before_count") val beforeCount:Int?,
+    @SerializedName("user_lat") val latitude:Double,
+    @SerializedName("user_lon") val longitude:Double,
+    @SerializedName("accuracy_m") val accuracy:Float,
+    @SerializedName("fix_age_ms") val fixAgeMs:Long,
+    val outcome:String = "full", val emptied:Int? = beforeCount, val reason:String? = null
+)
 
 data class Report(val id:Long, val site:Int, val beforeCount:Int?, val afterCount:Int, val time:Long, val score:Int, val verdict:String? = null)
 data class TrustEvent(val time:Long, val reason:String, val delta:Int, val site:Int?)
@@ -38,6 +48,9 @@ data class ProfileEdit(val name:String, val avatar:Int)
 data class EmailCode(val purpose:String, val email:String, val code:String?=null, val password:String?=null)
 
 interface MapApiService {
+    @POST("api/driver/visit")
+    suspend fun collect(@Body data:FullCollection): Response<Void>
+
     @GET("api/profile")
     suspend fun profile(@retrofit2.http.Query("before") before:Long?): Response<Profile>
 

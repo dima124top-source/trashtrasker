@@ -7,8 +7,8 @@ module.exports = function open(file, server) {
   const db = new DatabaseSync(file + '.sqlite');
   const version=db.prepare('PRAGMA user_version').get().user_version;
   try {
-    if (version>9) throw Error('Unsupported database version '+version);
-    if (version && version<9) require('./backup').beforeMigration(db,file);
+    if (version>10) throw Error('Unsupported database version '+version);
+    if (version && version<10) require('./backup').beforeMigration(db,file);
     transaction(migrate);
   } catch (error) {
     db.close();
@@ -122,17 +122,42 @@ module.exports = function open(file, server) {
       ALTER TABLE users DROP COLUMN old_role;
       PRAGMA user_version=9;
     `);
+    if(version<10) db.exec(`
+      CREATE TABLE IF NOT EXISTS collection_visits(
+        site INTEGER, revision INTEGER, time INTEGER NOT NULL, actor TEXT NOT NULL,
+        outcome TEXT NOT NULL, before_count INTEGER, emptied INTEGER, reason TEXT,
+        lat REAL, lon REAL, accuracy REAL, fix_age INTEGER, PRIMARY KEY(site,revision)
+      ) STRICT;
+      PRAGMA user_version=10;
+    `);
   }
-  function collect(site, now, actor, beforeCount=null) {
+  function collect(site, now, actor, beforeCount=null, visit={}) {
+    const {outcome='full',emptied=beforeCount,reason=null,fix={}}=visit;
+    const remaining=outcome==='partial'?beforeCount-emptied:0;
+    function log(){
+      db.prepare(`INSERT INTO collection_visits VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(site.id,site.revision+1,now,actor,outcome,beforeCount,emptied,reason,
+          fix.user_lat??null,fix.user_lon??null,fix.accuracy_m??null,fix.fix_age_ms??null);
+      if(outcome==='failed'){
+        db.prepare("UPDATE sites SET extra=json_set(extra,'$.collection_issue',?) WHERE id=?").run(reason,site.id);
+      }else{
+        db.prepare("UPDATE sites SET extra=json_set(json_remove(extra,'$.collection_issue'),'$.remaining',?) WHERE id=?").run(remaining,site.id);
+      }
+    }
+    if(outcome==='failed') return transaction(()=>{
+      sites.write(db,{...site,revision:site.revision+1},'failed',actor,now);
+      log();
+    });
     const cycle = (site.cycle_id??0)+1;
     const next = {...site,cycle_id:cycle,last_collection_at:now,collection_valid:true,
-      data_source:'collection',full_count:0,revision:site.revision+1};
+      data_source:'collection',full_count:remaining,revision:site.revision+1};
     transaction(()=>{
       db.prepare('INSERT INTO collections(site,cycle_id,time,actor,before_count) VALUES(?,?,?,?,?)')
         .run(site.id,cycle,now,actor,beforeCount);
       trust.confirmCollection(db,site,beforeCount,now);
       db.prepare('UPDATE reports SET active=0 WHERE site=?').run(site.id);
-      sites.write(db,next,'collection',actor,now);
+      sites.write(db,next,outcome==='partial'?'partial':'collection',actor,now);
+      log();
     });
     return next;
   }

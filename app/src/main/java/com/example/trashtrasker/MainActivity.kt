@@ -57,7 +57,7 @@ class MainActivity : AppCompatActivity() {
             when {
                 account != null -> {
                     email = account.email
-                    startAppLogic(first)
+                    startAppLogic(first, account.role == "driver")
                 }
                 response?.code() == 401 || response?.code() == 403 -> {
                     viewModel.reset()
@@ -66,7 +66,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 (response == null || response.code() >= 500) && tokens.savedAccount() != null && viewModel.restore() -> {
                     email = tokens.savedAccount().orEmpty()
-                    startAppLogic(first)
+                    startAppLogic(first, tokens.savedDriverView())
                 }
                 else -> dialog = androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
                     .setMessage("Не удалось проверить вход. Проверьте подключение к серверу.")
@@ -146,7 +146,7 @@ class MainActivity : AppCompatActivity() {
                     tokens.saveToken(session.token)
                     email = session.email
                     popup.dismiss()
-                    startAppLogic(true)
+                    startAppLogic(true, session.role == "driver")
                     if (signup) emailDialog(email,true) {
                         Toast.makeText(this@MainActivity,"Почта подтверждена",Toast.LENGTH_SHORT).show()
                     }
@@ -182,8 +182,8 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun startAppLogic(firstLaunch: Boolean) {
-        tokens.rememberAccount(email)
+    private fun startAppLogic(firstLaunch: Boolean, driver: Boolean) {
+        tokens.rememberAccount(email, driver)
         viewModel.open()
         lifecycleScope.launch {
             viewModel.sync.collect { state ->
@@ -195,7 +195,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         // Инициализируем модуль Карты
-        mapManager = MapManager(this, binding, viewModel, firstLaunch)
+        mapManager = MapManager(this, binding, viewModel, firstLaunch, driver)
         lifecycle.addObserver(mapManager!!)
 
         // Инициализируем модуль Веб-сокетов

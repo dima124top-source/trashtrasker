@@ -8,7 +8,7 @@ const color=n=>n<0?'var(--gray)':n===100?'var(--r)':n>=75?'var(--orange)':n>=50?
 const pct=p=>p.missing?-2:p.id&&p.full_count!=null?Math.floor(p.full_count*100/p.total_capacity):-1
 const siteStatus=p=>p.missing?'Площадка отсутствует':!p.id?'На проверке':
   ({high:'Подтверждено жителями',pending:'Одна отметка',conflict:'Отметки расходятся',
-  collected:'Вывоз подтверждён',stale:'Данные устарели'})[p.confidence]||'Заполненность неизвестна'
+  partial:'Частичный вывоз',collected:'Вывоз подтверждён',stale:'Данные устарели'})[p.confidence]||'Заполненность неизвестна'
 const badgeIcon={
  high:'<path d="m4 12 5 5 11-11"/>',
  conflict:'<path d="M12 7v6m0 4v.2"/><path d="M12 2 1 21h22Z"/>',
@@ -134,14 +134,15 @@ function dispatchPanel(active){
    route:'Включить в рейс',consider:'Рассмотреть вывоз',clarify:'Уточнить',
    refresh:'Запросить обновление',recheck:'Проверить заново',space:'Есть свободные баки'
  }).map(([key,title])=>[key,{title,points:[]}]))
- const status={collected:'Полный вывоз подтверждён',pending:'Одна отметка',conflict:'Отметки расходятся',stale:'Данные устарели'}
+ const status={partial:'Частичный вывоз',collected:'Полный вывоз подтверждён',pending:'Одна отметка',conflict:'Отметки расходятся',stale:'Данные устарели'}
  for(const p of active){
    const group=groups.get(p.dispatch)??groups.get('recheck')
    group.points.push(p)
  }
  function row(p){
    const time=p.updatedAt?new Date(p.updatedAt).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'—'
-   const detail=p.confidence==='high'?'Совпавших отметок: '+p.support:
+   const issue={access:'Нет подъезда',damage:'Повреждение бака',truck:'Поломка машины',other:'Другая причина'}[p.collection_issue]
+   const detail=issue?'Вывоз не выполнен · '+issue:p.confidence==='high'?'Совпавших отметок: '+p.support:
      p.updatedAt?status[p.confidence]:p.data_source==='legacy'?'Старые данные':p.data_source==='manual'?'Внесено вручную':'Нет отметок'
    return `<tr><td>№ ${p.id}</td><td>${esc(address(p))}</td><td>${p.full_count??'—'} из ${p.total_capacity}</td>
      <td>${time}</td><td>${esc(detail)}${Number.isFinite(p.freshnessPercent)?' · Свежесть: '+p.freshnessPercent+'%':''}</td></tr>`

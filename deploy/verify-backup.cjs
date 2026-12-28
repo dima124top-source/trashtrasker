@@ -18,7 +18,7 @@ try {
   const copy=new DatabaseSync(target,{readOnly:true})
   try {
     // The daily snapshot may predate today's upgrade.
-    assert.ok([8,9].includes(copy.prepare('PRAGMA user_version').get().user_version))
+    assert.ok([8,9,10].includes(copy.prepare('PRAGMA user_version').get().user_version))
     assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check,'ok')
     assert.equal(copy.prepare('PRAGMA foreign_key_check').get(),undefined)
     for(const table of ['users','sites','reports','collections','site_history','settings','trust_events'])

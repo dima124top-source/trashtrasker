@@ -20,13 +20,14 @@ data class MapPoint(
     val nextChangeAt: Long = 0,
     val validUntil: Long = 0,
     val updatedAt: Long = 0,
-    val ownCount: Int? = null
+    val ownCount: Int? = null,
+    val dispatch: String? = null
 ) {
     fun offlineAt(now: Long): MapPoint {
         // The server alone knows the current schedule and the ages of other votes.
-        if (validUntil !in 1L..now) return copy(freshnessPercent = null)
+        if (validUntil !in 1L..now) return copy(freshnessPercent = null, dispatch = null)
         return copy(fullCount = null, confidence = "stale", support = 0,
-            ownCount = null, reportCount = 0, freshnessPercent = 0)
+            ownCount = null, reportCount = 0, freshnessPercent = 0, dispatch = null)
     }
 }
 

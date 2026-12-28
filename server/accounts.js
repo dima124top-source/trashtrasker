@@ -60,14 +60,14 @@ module.exports = function accounts(app, db, mailer = require('./mail'), transact
         const sessions = (existing?.sessions || []).filter(s => s.until > Date.now()).slice(-4);
         sessions.push({hash: digest(token), until: Date.now() + 30 * 86400000});
         save({email, salt, hash: hash.toString('hex'), sessions});
-        res.json({email, token});
+        res.json({email, token, role:existing?.role ?? 'resident'});
       } finally { busy--; }
     });
   }
   app.get('/api/auth/me', (req, res) => {
     const user = session(req);
     if (!user) return res.sendStatus(401);
-    res.json({email: user.email});
+    res.json({email: user.email, role:user.role});
   });
   app.post('/api/auth/logout', (req, res) => {
     const user = session(req);
