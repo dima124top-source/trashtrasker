@@ -130,30 +130,30 @@ function dispatchPanel(active){
  if(refreshFailed || (!beta && (!state.online || source?.readyState!==EventSource.OPEN)))
    return '<section class="card pad">Нет связи. Рекомендации появятся после синхронизации.</section>'
  if(!active.length)return '<section class="card pad">Пока нет проверенных площадок для вывоза.</section>'
- const groups=['Включить в рейс','Уточнить','Проверить заново','Есть свободные баки'].map(title=>({title,points:[]}))
+ const groups=new Map(Object.entries({
+   route:'Включить в рейс',consider:'Рассмотреть вывоз',clarify:'Уточнить',
+   refresh:'Запросить обновление',recheck:'Проверить заново',space:'Есть свободные баки'
+ }).map(([key,title])=>[key,{title,points:[]}]))
  const status={collected:'Полный вывоз подтверждён',pending:'Одна отметка',conflict:'Отметки расходятся',stale:'Данные устарели'}
  for(const p of active){
-   let group=2
-   if(p.confidence==='collected')group=3
-   else if(p.confidence==='high')group=p.full_count===p.total_capacity?0:3
-   else if(p.confidence==='pending'||p.confidence==='conflict')group=1
-   groups[group].points.push(p)
+   const group=groups.get(p.dispatch)??groups.get('recheck')
+   group.points.push(p)
  }
  function row(p){
    const time=p.updatedAt?new Date(p.updatedAt).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'—'
    const detail=p.confidence==='high'?'Совпавших отметок: '+p.support:
      p.updatedAt?status[p.confidence]:p.data_source==='legacy'?'Старые данные':p.data_source==='manual'?'Внесено вручную':'Нет отметок'
    return `<tr><td>№ ${p.id}</td><td>${esc(address(p))}</td><td>${p.full_count??'—'} из ${p.total_capacity}</td>
-     <td>${time}</td><td>${esc(detail)}${p.data_source==='resident'&&p.freshnessPercent>0?' · Вес последней совпавшей отметки: '+p.freshnessPercent+'%':''}</td></tr>`
+     <td>${time}</td><td>${esc(detail)}${Number.isFinite(p.freshnessPercent)?' · Свежесть: '+p.freshnessPercent+'%':''}</td></tr>`
  }
- const sections=groups.map(({title,points},index)=>{
+ const sections=[...groups.values()].map(({title,points},index)=>{
    if(!points.length)return ''
    points.sort((a,b)=>b.full_count/b.total_capacity-a.full_count/a.total_capacity || b.updatedAt-a.updatedAt || a.id-b.id)
    return `<tbody><tr><th colspan="5" scope="rowgroup" ${index===0?'data-priority':''}>${title} · ${points.length}</th></tr>
      ${points.map(row).join('')}</tbody>`
  })
- return `<section class="card dispatch"><div class="head"><h2>К вывозу · ${groups[0].points.length}</h2>
-   <span>Учитываются отметки за 30 минут</span></div>
+ return `<section class="card dispatch"><div class="head"><h2>К вывозу · ${groups.get('route').points.length}</h2>
+   <span>В рейс рекомендуются полные площадки с подтверждёнными данными и свежестью от 75%</span></div>
    <div class="table"><table><thead><tr><th>Площадка</th><th>Ориентир</th><th>Полных баков</th>
    <th>Последняя отметка</th><th>Достоверность</th></tr></thead>${sections.join('')}</table></div></section>`
 }

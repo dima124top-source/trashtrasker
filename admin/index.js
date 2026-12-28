@@ -38,7 +38,7 @@ let online = false
 let last = null
 let running, lastFull=0, sequence=0
 const pending=new Set()
-function siteSnapshot({confidence,support,updatedAt,validUntil,nextChangeAt,freshnessPercent,report_count,last_report_at,...site}){
+function siteSnapshot({dispatch,confidence,support,updatedAt,validUntil,nextChangeAt,freshnessPercent,report_count,last_report_at,...site}){
   return JSON.stringify(site)
 }
 function publish(delta){

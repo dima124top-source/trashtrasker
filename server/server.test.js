@@ -452,6 +452,42 @@ test('v5 migration clears rejected aggregates and preserves valid observations a
   assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,8);
 });
 
+test('dispatch distinguishes absolute freshness from agreement and capacity',()=>{
+  const {dispatch}=require('./trust');
+  const full={confidence:'high',total_capacity:5,full_count:5};
+  for (const [freshnessPercent,expected] of [
+    [100,'route'],[75,'route'],[74,'consider'],[50,'consider'],[49,'refresh'],
+    [10,'refresh'],[1,'refresh'],[0,'recheck'],[undefined,'recheck'],[101,'recheck']
+  ]) assert.equal(dispatch({...full,freshnessPercent}),expected);
+  for (const confidence of ['conflict','pending'])
+    assert.equal(dispatch({...full,confidence,freshnessPercent:100}),'clarify');
+  assert.equal(dispatch({...full,full_count:4,freshnessPercent:90}),'space');
+  assert.equal(dispatch({...full,full_count:4,freshnessPercent:50}),'space');
+  assert.equal(dispatch({...full,full_count:null,freshnessPercent:90}),'recheck');
+  assert.equal(dispatch({...full,confidence:'collected',full_count:0,freshnessPercent:10}),'refresh');
+});
+
+test('two matching reports still agree at 11h but no longer recommend collection',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-dispatch-'));
+  const server=new (require('node:events').EventEmitter)();
+  const {db}=require('./database')(join(dir,'points.json'),server);
+  t.after(()=>{server.emit('close');fs.rmSync(dir,{recursive:true,force:true})});
+  const trust=require('./trust'), now=Date.now();
+  const site={id:1,full_count:null,total_capacity:5};
+  for(const user of ['a','b']){
+    db.prepare("INSERT INTO users(email,salt,hash,sessions) VALUES(?,'s','h','[]')").run(user);
+    trust.record(db,user,site,5,now);
+  }
+  for (const [minutes,percent,expected] of [[0,100,'route'],[119,75,'route'],[120,50,'consider'],
+      [240,30,'refresh'],[660,10,'refresh'],[720,0,'recheck']]){
+    const p=trust.inspect(db,site,now+minutes*60000);
+    assert.deepEqual([p.confidence,p.freshnessPercent,p.dispatch],
+      [percent?'high':'stale',percent,expected]);
+  }
+  const custom=[[1,100],[2,74],[3,49],[4,20],[5,10],[6,5]];
+  assert.equal(trust.inspect(db,site,now+60000,undefined,custom).dispatch,'consider');
+});
+
 test('aging boundaries, weighted median, renewal, expiry and persistent history',t=>{
   const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-aging-'));
   const file=join(dir,'points.json');

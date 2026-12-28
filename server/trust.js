@@ -101,6 +101,18 @@ function consensus(rows,previous) {
     confidence:matches.length>=2 && matches.length*2>rows.length && majority ? 'high' : rows.length>1 ? 'conflict' : 'pending'};
 }
 
+// Agreement and age are independent. Two old votes can still agree.
+function dispatch({confidence,full_count,total_capacity,freshnessPercent:age}) {
+  if (confidence==='conflict') return 'clarify';
+  if (!Number.isFinite(age) || age<=0 || age>100 || full_count==null) return 'recheck';
+  if (confidence==='pending') return 'clarify';
+  if (confidence!=='high' && confidence!=='collected') return 'recheck';
+  if (age<50) return 'refresh';
+  if (full_count<total_capacity) return 'space';
+  if (confidence!=='high' || full_count!==total_capacity || total_capacity<=0) return 'recheck';
+  return age>=75 ? 'route' : 'consider';
+}
+
 function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
   const rows = votes(db,point.id,now,steps);
   const lifetime = steps.at(-1)[0]*MINUTE;
@@ -109,7 +121,8 @@ function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
   const state = {...point,cycle_id:point.cycle_id??0,last_collection_at:point.last_collection_at??null,
     last_report_at:null,report_count:rows.length,support:0,validUntil:0,updatedAt:0};
   function result(count,source,confidence,fields={}) {
-    return {...state,full_count:count,fuel_count:count,data_source:source,confidence,...fields};
+    const site={...state,full_count:count,fuel_count:count,data_source:source,confidence,...fields};
+    return {...site,dispatch:dispatch(site)};
   }
   if (!rows.length) {
     const last = db.prepare(`SELECT afterCount,time FROM reports WHERE site=? AND active=1
@@ -209,4 +222,4 @@ function review(db,id,reason,actor='CLI') {
   require('./residents').audit(db,actor,row.email,reason,reason,before,Math.max(0,Math.min(100,before+amount)),id);
 }
 
-module.exports = {legacyWeight,confirmCollection,aging,validAging,freshness,migrate,adjust,inspect,check,record,review,consensus,weight};
+module.exports = {dispatch,legacyWeight,confirmCollection,aging,validAging,freshness,migrate,adjust,inspect,check,record,review,consensus,weight};
