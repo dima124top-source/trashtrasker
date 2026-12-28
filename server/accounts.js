@@ -83,7 +83,7 @@ module.exports = function accounts(app, db, mailer = require('./mail'), transact
     const stats = db.prepare('SELECT count(*) total, coalesce(sum(score),0) rating FROM reports WHERE email=?').get(user.email);
     const history = db.prepare('SELECT id,site,beforeCount,afterCount,time,score,verdict FROM reports WHERE email=? AND id<? ORDER BY id DESC LIMIT 21').all(user.email,before);
     const events = db.prepare('SELECT time,reason,delta,site FROM trust_events WHERE email=? ORDER BY id DESC LIMIT 10').all(user.email);
-    res.json({trust:user.trust,trustWeight:trust.weight(user.trust),events,name:user.name,avatar:user.avatar,verified:!!user.verified,...stats,more:history.length>20,history:history.slice(0,20)});
+    res.json({role:user.role,trust:user.trust,trustWeight:trust.weight(user.trust),events,name:user.name,avatar:user.avatar,verified:!!user.verified,...stats,more:history.length>20,history:history.slice(0,20)});
   });
   app.post('/api/profile', (req,res) => {
     const user = session(req);

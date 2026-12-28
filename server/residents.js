@@ -30,7 +30,8 @@ function audit(db,actor,email,action,reason,previous,result,report=null) {
 
 function routes(app,{db,transaction},io) {
   const path='/admin/trust/residents';
-  const summary=`SELECT uid,u.email,name,avatar,verified,registered,seen,blocked,version,trust,
+  const role=db.prepare('PRAGMA user_version').get().user_version>=8 ? 'u.role' : "'resident'";
+  const summary=`SELECT uid,${role} AS role,u.email,name,avatar,verified,registered,seen,blocked,version,trust,
     count(r.id) total,coalesce(sum(score),0) rating,count(CASE WHEN verdict='staff' THEN 1 END) confirmed,
     count(CASE WHEN verdict IN ('false_report','abuse') THEN 1 END) rejected
     FROM users u LEFT JOIN reports r ON r.email=u.email`;

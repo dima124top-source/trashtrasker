@@ -5,7 +5,7 @@ const pages={home:['Обзор','layout-dashboard'],map:['Карта','map'],dis
 let state,sites=[],page='home',filter='',search='',map,pins,source,osm,addresses,town,picking=false,timer
 let beta=location.search==='?beta'
 const color=n=>n<0?'var(--gray)':n===100?'var(--r)':n>=75?'var(--orange)':n>=50?'var(--yellow)':'var(--g)'
-const pct=p=>p.missing?-2:p.id&&p.fuel_count!=null?Math.floor(p.fuel_count*100/p.total_capacity):-1
+const pct=p=>p.missing?-2:p.id&&p.full_count!=null?Math.floor(p.full_count*100/p.total_capacity):-1
 const siteStatus=p=>p.missing?'Площадка отсутствует':!p.id?'На проверке':
   ({high:'Подтверждено жителями',pending:'Одна отметка',conflict:'Отметки расходятся',
   collected:'Вывоз подтверждён',stale:'Данные устарели'})[p.confidence]||'Заполненность неизвестна'
@@ -116,7 +116,7 @@ function table(list,hist=false){
   if(!list.length)return '<p class="pad">Нет записей</p>'
   return '<div class="table"><table><thead><tr><th>Площадка</th><th>Ориентир</th><th>Полных баков</th><th>Заполненность</th><th>'+(hist?'Событие · время':'')+'</th></tr></thead><tbody>'+list.map(p=>{
     const v=pct(p)
-    return '<tr '+(hist?'':'data-i="'+sites.indexOf(p)+'" tabindex="0"')+'><td>'+(p.id?'№ '+p.id:'OSM')+'</td><td>'+esc(address(p))+'</td><td>'+(v<0?'—':p.fuel_count+' из '+p.total_capacity)+'</td><td>'+(v<0?v===-2?'Отсутствует':p.confidence==='stale'?'Данные устарели':p.id?'Нет данных':'На проверке':'<span class="bar"><i style="--c:'+color(v)+';width:'+v+'%"></i></span>'+v+'%')+'</td><td>'+(hist?esc(p.action)+' · '+new Date(p.time).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):beta?'Просмотр':'Изменить ›')+'</td></tr>'
+    return '<tr '+(hist?'':'data-i="'+sites.indexOf(p)+'" tabindex="0"')+'><td>'+(p.id?'№ '+p.id:'OSM')+'</td><td>'+esc(address(p))+'</td><td>'+(v<0?'—':p.full_count+' из '+p.total_capacity)+'</td><td>'+(v<0?v===-2?'Отсутствует':p.confidence==='stale'?'Данные устарели':p.id?'Нет данных':'На проверке':'<span class="bar"><i style="--c:'+color(v)+';width:'+v+'%"></i></span>'+v+'%')+'</td><td>'+(hist?esc(p.action)+' · '+new Date(p.time).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):beta?'Просмотр':'Изменить ›')+'</td></tr>'
   }).join('')+'</tbody></table></div>'
 }
 function rows(){
@@ -135,7 +135,7 @@ function dispatchPanel(active){
  for(const p of active){
    let group=2
    if(p.confidence==='collected')group=3
-   else if(p.confidence==='high')group=p.fuel_count===p.total_capacity?0:3
+   else if(p.confidence==='high')group=p.full_count===p.total_capacity?0:3
    else if(p.confidence==='pending'||p.confidence==='conflict')group=1
    groups[group].points.push(p)
  }
@@ -143,12 +143,12 @@ function dispatchPanel(active){
    const time=p.updatedAt?new Date(p.updatedAt).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'—'
    const detail=p.confidence==='high'?'Совпавших отметок: '+p.support:
      p.updatedAt?status[p.confidence]:p.data_source==='legacy'?'Старые данные':p.data_source==='manual'?'Внесено вручную':'Нет отметок'
-   return `<tr><td>№ ${p.id}</td><td>${esc(address(p))}</td><td>${p.fuel_count??'—'} из ${p.total_capacity}</td>
+   return `<tr><td>№ ${p.id}</td><td>${esc(address(p))}</td><td>${p.full_count??'—'} из ${p.total_capacity}</td>
      <td>${time}</td><td>${esc(detail)}${p.data_source==='resident'&&p.freshnessPercent>0?' · Вес последней совпавшей отметки: '+p.freshnessPercent+'%':''}</td></tr>`
  }
  const sections=groups.map(({title,points},index)=>{
    if(!points.length)return ''
-   points.sort((a,b)=>b.fuel_count/b.total_capacity-a.fuel_count/a.total_capacity || b.updatedAt-a.updatedAt || a.id-b.id)
+   points.sort((a,b)=>b.full_count/b.total_capacity-a.full_count/a.total_capacity || b.updatedAt-a.updatedAt || a.id-b.id)
    return `<tbody><tr><th colspan="5" scope="rowgroup" ${index===0?'data-priority':''}>${title} · ${points.length}</th></tr>
      ${points.map(row).join('')}</tbody>`
  })
@@ -258,13 +258,13 @@ function edit(lat,lon,p={}){
  if(beta)return toast(address({lat,lon})+' · Только просмотр')
  const f=$('#site')
  $('#site h2').textContent=p.id?'Площадка № '+p.id:p.osm?'Проверка площадки':'Новая площадка'
- $('#fields').innerHTML='<p>Ориентир · '+esc(address({lat,lon}))+'</p><p>'+lat.toFixed(6)+', '+lon.toFixed(6)+'</p><label>Всего баков<input type="number" name="capacity" min="1" max="2147483647" required value="'+(p.total_capacity||'')+'"></label><label>Полных баков<input name="full" type="number" min="0" placeholder="Неизвестно" value="'+(p.fuel_count??'')+'" '+(p.total_capacity?'readonly':'')+'></label>'+(p.total_capacity?'<p>Заполненность меняется на месте в приложении.</p>':'')+(p.id||p.osm?'<label><input type="checkbox" name="missing" '+(p.missing?'checked':'')+'> Площадка отсутствует</label>':'')
+ $('#fields').innerHTML='<p>Ориентир · '+esc(address({lat,lon}))+'</p><p>'+lat.toFixed(6)+', '+lon.toFixed(6)+'</p><label>Всего баков<input type="number" name="capacity" min="1" max="2147483647" required value="'+(p.total_capacity||'')+'"></label><label>Полных баков<input name="full" type="number" min="0" placeholder="Неизвестно" value="'+(p.full_count??'')+'" '+(p.total_capacity?'readonly':'')+'></label>'+(p.total_capacity?'<p>Заполненность меняется на месте в приложении.</p>':'')+(p.id||p.osm?'<label><input type="checkbox" name="missing" '+(p.missing?'checked':'')+'> Площадка отсутствует</label>':'')
  if(p.id&&!p.missing){
    const value=pct(p)
    const panel=document.createElement('div')
    panel.className='site-summary'
    const ago=p.updatedAt?new Date(p.updatedAt).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):''
-   panel.innerHTML=`<b>${value>=0?p.fuel_count+' из '+p.total_capacity+' · '+value+'%':'Баков: '+p.total_capacity}</b>
+   panel.innerHTML=`<b>${value>=0?p.full_count+' из '+p.total_capacity+' · '+value+'%':'Баков: '+p.total_capacity}</b>
     <div class="site-bar"><i style="width:${Math.max(value,0)}%;background:${color(value)}"></i></div>
     <strong>${siteStatus(p)}</strong>${p.support?' · Поддержали: '+p.support:''}${ago?' · '+esc(ago):''}`
    $('#fields').prepend(panel)
@@ -310,8 +310,8 @@ function edit(lat,lon,p={}){
  f.onsubmit=async e=>{
   e.preventDefault()
   const absent=!!missing?.checked
-  const body={lat,lon,id:p.id,revision:p.revision||0,total_capacity:absent?p.total_capacity||0:+capacity.value,fuel_count:absent?p.fuel_count??null:full.value===''?null:+full.value,missing:absent}
-  if(body.fuel_count>body.total_capacity){$('#site .error').textContent='Полных баков больше, чем всего';return}
+  const body={lat,lon,id:p.id,revision:p.revision||0,total_capacity:absent?p.total_capacity||0:+capacity.value,full_count:absent?p.full_count??null:full.value===''?null:+full.value,missing:absent}
+  if(body.full_count>body.total_capacity){$('#site .error').textContent='Полных баков больше, чем всего';return}
   $('#site .primary').disabled=true
   try{await api('site',body);$('dialog').close();await refresh();toast('Площадка сохранена на риге')}
   catch(err){$('#site .error').textContent=err.message}
@@ -344,6 +344,8 @@ $('#logout').onclick=async()=>{await api('logout',{});location.assign('/')}
 $('#sync').onclick=()=>refresh(true).catch(e=>toast(e.message))
 let readVersion=0
 function showState(){
+ for(const p of [...state.points,...(state.history||[])])
+   if(!Object.hasOwn(p,'full_count'))p.full_count=p.fuel_count
  sites=[...state.points,...osm.filter(p=>!state.points.some(q=>dist(p,q)<1))]
  render()
 }

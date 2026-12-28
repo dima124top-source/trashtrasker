@@ -14,7 +14,7 @@ if not exist build mkdir build
 echo Press ENTER when ready to connect. No timeout here.
 pause >nul
 echo Enter rig SSH password. Setup can take several minutes.
-tar.exe -czf - deploy/beta.sh server/beta.cjs server/server.js server/accounts.js server/database.js server/trust.js server/residents.js server/mail.js | ssh.exe %SSH_OPTS% "set -e; umask 077; cd $(mktemp -d); tar -xzf -; sed -i 's/\r$//' deploy/beta.sh; bash deploy/beta.sh 2>&1" > build\beta-setup.log
+tar.exe -czf - deploy/beta.sh server/beta.cjs server/server.js server/accounts.js server/database.js server/sites.js server/backup.js server/trust.js server/residents.js server/mail.js | ssh.exe %SSH_OPTS% "set -e; umask 077; cd $(mktemp -d); tar -xzf -; sed -i 's/\r$//' deploy/beta.sh; bash deploy/beta.sh 2>&1" > build\beta-setup.log
 if errorlevel 1 (
   for %%F in (build\beta-setup.log) do if %%~zF EQU 0 goto ready
   node deploy\beta-result.cjs --failed

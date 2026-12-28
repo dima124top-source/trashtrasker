@@ -38,7 +38,7 @@ else
 const fs=require('node:fs'), src=process.argv[2]
 if (!fs.existsSync('points.json')) {
   const db=new (require('node:sqlite').DatabaseSync)(src+'.sqlite',{readOnly:true})
-  const data=db.prepare('SELECT points FROM tracker WHERE id=1').get()?.points ?? fs.readFileSync(src,'utf8')
+  const data=db.prepare('PRAGMA user_version').get().user_version>=8 ? JSON.stringify(require('./sites').list(db)) : db.prepare('SELECT points FROM tracker WHERE id=1').get()?.points ?? fs.readFileSync(src,'utf8')
   if (!JSON.parse(data.replace(/^\uFEFF/,'')).length) throw Error('Empty map')
   fs.writeFileSync('points.json',data)
   db.close()

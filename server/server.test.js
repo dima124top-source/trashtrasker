@@ -1,3 +1,9 @@
+const legacySchema=`
+  DROP TABLE site_history;
+  DROP TABLE sites;
+  ALTER TABLE users DROP COLUMN role;
+  CREATE TABLE tracker(id INTEGER PRIMARY KEY,points TEXT);`;
+const sites=require('./sites');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -89,7 +95,7 @@ test('site creation, edit, duplicate, missing, restart and restore', async t => 
   assert.equal(missing.missing,true);
   assert.equal(missing.fuel_count,2);
   assert.equal(await post({...missing, missing:false}),204);
-  assert.equal(await post({...unknown, missing:false, total_capacity:3, fuel_count:1}),204);
+  assert.equal(await post({...unknown, full_count:undefined, missing:false, total_capacity:3, fuel_count:1}),204);
   assert.deepEqual((await read()).map(p => [p.missing, p.total_capacity,p.fuel_count]), [[false,7,2],[false,3,1]]);
 });
 
@@ -174,8 +180,8 @@ test('legacy migration, profile, reports, restart and mail', async t=>{
     method:data?'POST':'GET',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
     body:JSON.stringify(data)
   });
-  assert.equal((await api('api/profile',{name:'Дима',avatar:3})).status,204);
-  const report=fuel_count=>api('update_fuel',{id:1,user_lat:58,user_lon:97,fuel_count});
+  assert.equal((await api('api/profile',{name:'Дима',avatar:3,role:'dispatcher'})).status,204);
+  const report=full_count=>api('api/reports',{id:1,user_lat:58,user_lon:97,full_count});
   for(const count of [2,2,4]) assert.equal((await report(count)).status,204);
   assert.equal((await report(8)).status,400);
   await stop();
@@ -184,6 +190,7 @@ test('legacy migration, profile, reports, restart and mail', async t=>{
   assert.deepEqual([p.name,p.avatar,p.total,p.rating],['Дима',3,2,1]);
   assert.deepEqual(p.history.map(h=>[h.beforeCount,h.afterCount]),[[2,4],[1,2]]);
   assert.equal((await (await api('get_points')).json())[0].fuel_count,4);
+  assert.equal(p.role,'resident');
   assert.equal(p.trust,30);
   assert.equal(p.trustWeight,1);
   const password='new-example-pass';
@@ -318,14 +325,16 @@ test('rejection clears count, keeps history and survives restart and expiry',t=>
   const store=open(file,server);
   const {db}=store;
   db.prepare("INSERT INTO users(email,salt,hash,sessions) VALUES('a','s','h','[]')").run();
-  const point={id:1,fuel_count:1,total_capacity:5};
-  store.commit([{...point}],'a',point,4);
-  store.commit([{...point}],'a',{...point,fuel_count:4},5);
+  store.commit({id:1,lat:58,lon:97,full_count:1,total_capacity:5},null,'create');
+  for (const count of [4,5]) {
+    const point=sites.get(db,1);
+    store.commit({...point,revision:point.revision+1},{email:'a',uid:'uid-a'},'report',point,count);
+  }
   for (const id of [2,1]) store.transaction(()=>trust.review(db,id,'false_report'));
   server.emit('close');
   const reopened=open(file,server).db;
-  const [saved]=JSON.parse(reopened.prepare('SELECT points FROM tracker').get().points);
-  assert.equal(saved.fuel_count,null);
+  const [saved]=sites.list(reopened);
+  assert.equal(saved.full_count,null);
   assert.equal(reopened.prepare("SELECT count(*) n FROM reports WHERE verdict='false_report' AND score=0 AND active=0").get().n,2);
   const status=trust.inspect(reopened,saved,Date.now()+86400000);
   assert.deepEqual([status.fuel_count,status.updatedAt,status.support],[null,0,0]);
@@ -416,10 +425,10 @@ test('v5 migration clears rejected aggregates and preserves valid observations a
   const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-v5-'));
   const file=join(dir,'points.json');
   const server=new (require('node:events').EventEmitter)();
-  t.after(()=>{server.emit('close');fs.unlinkSync(file+'.sqlite');fs.rmdirSync(dir)});
+  t.after(()=>{server.emit('close');fs.rmSync(dir,{recursive:true,force:true})});
   const open=require('./database');
   const {db}=open(file,server);
-  db.exec(`
+  db.exec(`${legacySchema}
     DROP TABLE collections;
     ALTER TABLE reports DROP COLUMN cycle_id;
     CREATE TABLE site_baselines(site INTEGER PRIMARY KEY, initialCount INTEGER NOT NULL);
@@ -433,14 +442,14 @@ test('v5 migration clears rejected aggregates and preserves valid observations a
   insert.run(1,now,0,0,'false_report');
   insert.run(2,now,1,1,null);
   db.prepare('INSERT INTO tracker VALUES(1,?)').run(JSON.stringify(
-    [1,2,3].map(id=>({id,total_capacity:5,fuel_count:id===3?2:4}))));
+    [1,2,3].map(id=>({id,lat:58,lon:97,total_capacity:5,fuel_count:id===3?2:4}))));
   server.emit('close');
   const migrated=open(file,server).db;
-  const points=JSON.parse(migrated.prepare('SELECT points FROM tracker').get().points);
+  const points=sites.list(migrated);
   const states=points.map(p=>require('./trust').inspect(migrated,p,now));
   assert.deepEqual(states.map(p=>[p.full_count,p.data_source]),[[null,'unknown'],[4,'resident'],[2,'legacy']]);
   assert.equal(migrated.prepare('SELECT count(*) n FROM reports').get().n,2);
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,7);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,8);
 });
 
 test('aging boundaries, weighted median, renewal, expiry and persistent history',t=>{
@@ -505,9 +514,12 @@ test('driver confirmations distinguish zero, omission, mismatches, expiry and da
     db.prepare("INSERT INTO users(email,salt,hash,sessions) VALUES(?,'s','h','[]')").run(name);
   const score=()=>db.prepare("SELECT trust FROM users WHERE email='resident'").get().trust;
   const now=Date.now();
-  const site=id=>({id,fuel_count:null,total_capacity:5,cycle_id:0});
+  const site=id=>{
+    if (!sites.get(db,id)) sites.write(db,{id,lat:58,lon:97,full_count:null,total_capacity:5},'create','admin');
+    return sites.get(db,id);
+  };
   const vote=(p,n,time=now)=>trust.record(db,'resident',p,n,time);
-  const confirm=(p,n,time=now)=>collect([p],p,time,'admin',n)[0];
+  const confirm=(p,n,time=now)=>collect(p,time,'admin',n);
   vote(site(1),0);
   confirm(site(1),null);
   vote(site(2),3);
@@ -545,10 +557,11 @@ test('v7 translates all five saved categories only once without changing trust',
   const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-v7-'));
   const file=join(dir,'points.json');
   const server=new (require('node:events').EventEmitter)();
-  t.after(()=>{server.emit('close');fs.unlinkSync(file+'.sqlite');fs.rmdirSync(dir)});
+  t.after(()=>{server.emit('close');fs.rmSync(dir,{recursive:true,force:true})});
   const open=require('./database');
   const {db}=open(file,server);
-  db.exec(`ALTER TABLE collections DROP COLUMN before_count;
+  db.exec(`${legacySchema}
+    ALTER TABLE collections DROP COLUMN before_count;
     INSERT INTO users(email,salt,hash,sessions,trust) VALUES('a','s','h','[]',93);
     PRAGMA user_version=6`);
   for (const w of [2,5,10,15,20]) db.prepare(
@@ -560,4 +573,52 @@ test('v7 translates all five saved categories only once without changing trust',
       [0.5,1,1.3,1.6,2]);
     assert.equal(migrated.prepare('SELECT trust FROM users').get().trust,93);
   }
+});
+
+test('v8 migration is atomic, preserves records and produces restorable backups',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-v8-'));
+  const file=join(dir,'points.json');
+  const server=new (require('node:events').EventEmitter)();
+  const open=require('./database');
+  const {DatabaseSync}=require('node:sqlite');
+  t.after(()=>{server.emit('close');fs.rmSync(dir,{recursive:true,force:true})});
+  const first=open(file,server).db;
+  first.exec(`${legacySchema}
+    INSERT INTO users(email,salt,hash,sessions,trust) VALUES('a','s','h','[]',70);
+    INSERT INTO reports(email,site,afterCount,time,active) VALUES('a',1,2,123,1);
+    INSERT INTO collections(site,cycle_id,time,actor) VALUES(1,2,100,'admin');
+    PRAGMA user_version=7;`);
+  const point={id:1,lat:58,lon:97,total_capacity:3,fuel_count:2,revision:7,cycle_id:2,label:'test'};
+  first.prepare('INSERT INTO tracker VALUES(1,?)').run(JSON.stringify([point,point]));
+  server.emit('close');
+  assert.throws(()=>open(file,server),/UNIQUE/);
+  const old=new DatabaseSync(file+'.sqlite');
+  assert.equal(old.prepare('PRAGMA user_version').get().user_version,7);
+  assert.deepEqual(sites.list(old),[point,point]);
+  old.prepare('UPDATE tracker SET points=?').run(JSON.stringify([point,{...point,id:2,fuel_count:null}]));
+  old.close();
+  const store=open(file,server);
+  const {db}=store;
+  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_master WHERE name='tracker'").get().n,0);
+  const original=sites.get(db,1);
+  assert.deepEqual([original.label,original.full_count,original.cycle_id],['test',2,2]);
+  assert.equal(sites.get(db,2).full_count,null);
+  assert.equal(fs.readdirSync(file+'.backups').length,2);
+  const edit={...original,total_capacity:5,revision:8};
+  store.commit(edit,null,'edit');
+  assert.throws(()=>store.commit(edit,null,'edit',null,null,true),{status:409});
+  assert.equal(db.prepare('SELECT active FROM reports').get().active,1);
+  assert.deepEqual(db.prepare('SELECT action FROM site_history ORDER BY site,revision').all()
+    .map(r=>r.action),['import','edit','import']);
+  const daily=join(dir,'daily');
+  for(let day=1;day<=9;day++) require('./backup').daily(db,daily,new Date(Date.UTC(2026,0,day)));
+  assert.equal(fs.readdirSync(daily).length,7);
+  const restored=join(dir,'restored');
+  require('node:child_process').execFileSync(process.execPath,[join(__dirname,'backup.js'),
+    join(daily,'tracker-2026-01-09.sqlite'),restored+'.sqlite']);
+  const copy=open(restored,server).db;
+  for(const table of ['sites','users','collections','reports','site_history'])
+    assert.deepEqual(copy.prepare('SELECT * FROM '+table).all(),db.prepare('SELECT * FROM '+table).all());
+  assert.equal(copy.prepare('SELECT role FROM users').get().role,'resident');
+  assert.deepEqual(copy.prepare('PRAGMA foreign_key_check').all(),[]);
 });

@@ -5,7 +5,7 @@ import com.google.gson.annotations.SerializedName
 data class MapPoint(
     @SerializedName("id") val id: Int,
     @SerializedName("total_capacity") val totalCapacity: Int,
-    @SerializedName(value = "full_count", alternate = ["fuel_count"]) val fuelCount: Int?,
+    @SerializedName(value = "full_count", alternate = ["fuel_count"]) val fullCount: Int?,
     @SerializedName("cycle_id") val cycleId: Int = 0,
     @SerializedName("last_collection_at") val lastCollectionAt: Long? = null,
     @SerializedName("data_source") val dataSource: String? = null,
@@ -25,7 +25,7 @@ data class MapPoint(
     fun offlineAt(now: Long): MapPoint {
         // The server alone knows the current schedule and the ages of other votes.
         if (validUntil !in 1L..now) return copy(freshnessPercent = null)
-        return copy(fuelCount = null, confidence = "stale", support = 0,
+        return copy(fullCount = null, confidence = "stale", support = 0,
             ownCount = null, reportCount = 0, freshnessPercent = 0)
     }
 }

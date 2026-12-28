@@ -42,7 +42,8 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
   const otherPassword=require('node:crypto').randomBytes(24).toString('hex')
   assert.equal((await call('account',{name:'operator',key:otherPassword})).status,204)
   const adminCookie=cookie
-  assert.equal((await (await call('beta/state')).json()).points[0].id,12)
+  const [preview]=(await (await call('beta/state')).json()).points
+  assert.deepEqual([preview.id,preview.full_count,preview.confidence],[12,1,'stale'])
   const residents='beta/admin/trust/residents'
   const people=await (await call(residents)).json()
   assert.equal(people.users[0].email,'tester@example.org')

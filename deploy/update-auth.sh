@@ -18,7 +18,20 @@ cp "$panel/index.js" "$panel/public/app.js" "$panel/public/style.css" "$backup/p
 cp "$target/"*.js "$backup/"
 if test -f "$target/accounts.js"; then cp "$target/accounts.js" "$backup/"; fi
 echo "Backup: $backup"
+database="$base/data/points.json.sqlite"
+ready=0
 rollback() {
+  trap - ERR
+  if test "$ready" = 1; then
+    systemctl --user stop tracker-api tracker-panel
+    mkdir "$backup/failed"
+    for data in "$database"{,-wal,-shm,-journal}; do
+      if test -f "$data"; then mv "$data" "$backup/failed/"; fi
+    done
+    if test -f "$backup/points.json.sqlite"; then
+      cp -p "$backup/points.json.sqlite" "$database"
+    fi
+  fi
   cp "$backup/"*.js "$backup/"package*.json "$target/"
   if test -d "$backup/nodemailer"; then cp -R "$backup/nodemailer" "$target/node_modules/"; fi
   cp "$backup/panel/index.js" "$panel/"
@@ -27,12 +40,16 @@ rollback() {
 }
 trap rollback ERR
 systemctl --user stop tracker-api tracker-panel
-for data in "$base/data/points.json"{,.accounts,.sqlite}; do
+for data in "$base/data/points.json"{,.accounts}; do
   if test -f "$data"; then cp -p "$data" "$backup/"; fi
 done
+if test -f "$database"; then
+  node server/backup.js "$database" "$backup/points.json.sqlite"
+fi
+ready=1
 cp -R server/node_modules/nodemailer "$target/node_modules/"
 cp server/package*.json deploy/yandex-mail.sh "$target/"
-cp server/accounts.js server/database.js server/trust.js server/residents.js server/review.js server/mail.js server/server.js "$target/"
+cp server/accounts.js server/database.js server/sites.js server/backup.js server/trust.js server/residents.js server/review.js server/mail.js server/server.js "$target/"
 cp admin/index.js "$panel/"
 cp admin/public/{app.js,style.css} "$panel/public/"
 systemctl --user restart tracker-api tracker-panel

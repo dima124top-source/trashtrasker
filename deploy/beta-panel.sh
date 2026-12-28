@@ -10,7 +10,7 @@ const db=new (require('node:sqlite').DatabaseSync)(base+'/beta/points.json.sqlit
 const users=db.prepare('SELECT count(*) n FROM users').get()
 console.log('Beta registrations:',users.n)
 console.log('Beta reports:',db.prepare('SELECT count(*) n FROM reports').get().n)
-const pts=JSON.parse(db.prepare('SELECT points FROM tracker WHERE id=1').get().points)
+const pts=db.prepare('PRAGMA user_version').get().user_version>=8 ? require(base+'/current/server/sites').list(db) : JSON.parse(db.prepare('SELECT points FROM tracker WHERE id=1').get().points)
 for(const p of pts)require(base+'/current/server/trust').inspect(db,p)
 require(base+'/current/server/residents').routes({get(_,fn){fn({query:{}},{json(data){if(data.users.length!==users.n)throw Error('Directory mismatch')}})},post(){}},{db})
 db.close()

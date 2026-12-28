@@ -1,9 +1,19 @@
+const sites = require('./sites');
 const trust = require('./trust');
 const fs = require('node:fs');
 const {DatabaseSync} = require('node:sqlite');
 
 module.exports = function open(file, server) {
   const db = new DatabaseSync(file + '.sqlite');
+  const version=db.prepare('PRAGMA user_version').get().user_version;
+  try {
+    if (version>8) throw Error('Unsupported database version '+version);
+    if (version && version<8) require('./backup').beforeMigration(db,file);
+    transaction(migrate);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   server.once('close', () => db.close());
   function transaction(fn) {
     db.exec('BEGIN IMMEDIATE');
@@ -15,7 +25,7 @@ module.exports = function open(file, server) {
       throw error;
     }
   }
-  transaction(() => {
+  function migrate() {
     db.exec(`
       CREATE TABLE IF NOT EXISTS users (
         email TEXT PRIMARY KEY, salt TEXT NOT NULL, hash TEXT NOT NULL, sessions TEXT NOT NULL,
@@ -35,9 +45,9 @@ module.exports = function open(file, server) {
       CREATE TABLE IF NOT EXISTS codes (
         email TEXT PRIMARY KEY REFERENCES users(email), purpose TEXT, hash TEXT, expires INTEGER, tries INTEGER
       );
-      CREATE TABLE IF NOT EXISTS tracker (id INTEGER PRIMARY KEY, points TEXT);
     `);
-    if (!db.prepare('PRAGMA user_version').get().user_version) {
+    if (version<8) db.exec('CREATE TABLE IF NOT EXISTS tracker (id INTEGER PRIMARY KEY, points TEXT)');
+    if (!version) {
       const legacy = file + '.accounts';
       if (fs.existsSync(legacy)) {
         for (const u of JSON.parse(fs.readFileSync(legacy,'utf8'))) {
@@ -89,7 +99,7 @@ module.exports = function open(file, server) {
             p.data_source='unknown';
           }
         }
-        save(points);
+        db.prepare('UPDATE tracker SET points=? WHERE id=1').run(JSON.stringify(points));
       }
       db.exec('DROP TABLE site_baselines; PRAGMA user_version=6');
     }
@@ -103,32 +113,29 @@ module.exports = function open(file, server) {
         PRAGMA user_version=7;
       `);
     }
-  });
-  function save(points) {
-    db.prepare('INSERT OR REPLACE INTO tracker VALUES(1,?)').run(JSON.stringify(points));
+    if (version<8) sites.migrate(db,file);
   }
-  function collect(points, site, now, actor, beforeCount=null) {
+  function collect(site, now, actor, beforeCount=null) {
     const cycle = (site.cycle_id??0)+1;
-    const next = points.map(p=>p===site ? {...p,cycle_id:cycle,last_collection_at:now,collection_valid:true,
-      data_source:'collection',fuel_count:0,revision:(p.revision??0)+1} : p);
+    const next = {...site,cycle_id:cycle,last_collection_at:now,collection_valid:true,
+      data_source:'collection',full_count:0,revision:site.revision+1};
     transaction(()=>{
       db.prepare('INSERT INTO collections(site,cycle_id,time,actor,before_count) VALUES(?,?,?,?,?)')
         .run(site.id,cycle,now,actor,beforeCount);
       trust.confirmCollection(db,site,beforeCount,now);
       db.prepare('UPDATE reports SET active=0 WHERE site=?').run(site.id);
-      save(next);
+      sites.write(db,next,'collection',actor,now);
     });
     return next;
   }
-  function commit(points, email, point, count, resetSite) {
+  function commit(next,user,action,point,count,reset) {
     transaction(() => {
-      if (resetSite) db.prepare('UPDATE reports SET active=0 WHERE site=?').run(resetSite.id);
-      if (email && point) {
-        const updated = points.find(p=>p.id===point.id);
-        updated.fuel_count = trust.record(db,email,point,count);
-        updated.data_source='resident';
+      if (reset) db.prepare('UPDATE reports SET active=0 WHERE site=?').run(next.id);
+      if (user && point) {
+        next.full_count = trust.record(db,user.email,point,count);
+        next.data_source='resident';
       }
-      save(points);
+      sites.write(db,next,action,user?.uid??'admin');
     });
   }
   return {db,commit,transaction,collect};

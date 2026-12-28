@@ -7,10 +7,9 @@ import retrofit2.http.GET
 import com.example.trashtrasker.models.MapPoint
 import com.google.gson.annotations.SerializedName
 
-// 1. Модель для обновления топлива (ваш текущий класс)
-data class UpdateFuelRequest(
+data class ReportRequest(
     @SerializedName("id") val id: Int,
-    @SerializedName("fuel_count") val fuel_count: Int,
+    @SerializedName("full_count") val fullCount: Int,
     @SerializedName("user_lat") val user_lat: Double,
     @SerializedName("user_lon") val user_lon: Double,
     @SerializedName("previous_count") val previousCount: Int?,
@@ -22,8 +21,9 @@ data class SiteIssue(val id: Int, val reason: String)
 
 data class SiteRequest(
     val id: Int?, val lat: Double, val lon: Double,
-    val total_capacity: Int, val fuel_count: Int?,
-    val missing: Boolean, val revision: Int
+    val total_capacity: Int, @SerializedName("full_count") val fullCount: Int?,
+    val missing: Boolean, val revision: Int,
+    @SerializedName("fuel_count") private val legacyCount: Int? = fullCount
 )
 
 data class Credentials(val email: String, val password: String)
@@ -75,10 +75,12 @@ interface MapApiService {
         @Body request: AuthRequest
     ): Response<AuthResponse>
 
-    // 3. Ваши текущие методы загрузки точек и обновления бака
     @GET("get_points")
     suspend fun getPoints(@retrofit2.http.Query("id") id: Int? = null): List<MapPoint>
 
     @POST("update_fuel")
-    suspend fun updateFuelStatus(@Body data: UpdateFuelRequest): Response<Void>
+    suspend fun submitLegacyReport(@Body data: com.google.gson.JsonObject): Response<Void>
+
+    @POST("api/reports")
+    suspend fun submitReport(@Body data: ReportRequest): Response<Void>
 }

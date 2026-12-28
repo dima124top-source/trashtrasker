@@ -26,7 +26,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.trashtrasker.api.RetrofitClient
-import com.example.trashtrasker.api.UpdateFuelRequest
+import com.example.trashtrasker.api.ReportRequest
 import com.example.trashtrasker.databinding.ActivityMainBinding
 import com.example.trashtrasker.models.MapPoint
 import com.example.trashtrasker.viewmodel.MapViewModel
@@ -286,9 +286,9 @@ class MapManager(
                 addNumberProperty("site", point.id)
                 if (!point.missing) addStringProperty("confidence", point.confidence ?: "stale")
                 addStringProperty("detail", if (point.missing) "Площадка отсутствует"
-                    else if (point.fuelCount == null) "${point.statusLabel()} · Баков: ${point.totalCapacity}"
-                    else "Полных: ${point.fuelCount} из ${point.totalCapacity} · ${point.statusLabel()}")
-                addStringProperty("icon", "bin-${if (point.missing) -2 else point.fuelCount?.let { percent(it, point.totalCapacity) } ?: -1}")
+                    else if (point.fullCount == null) "${point.statusLabel()} · Баков: ${point.totalCapacity}"
+                    else "Полных: ${point.fullCount} из ${point.totalCapacity} · ${point.statusLabel()}")
+                addStringProperty("icon", "bin-${if (point.missing) -2 else point.fullCount?.let { percent(it, point.totalCapacity) } ?: -1}")
             }
         }
         pages.update(features)
@@ -378,7 +378,7 @@ class MapManager(
         val confidence = view.findViewById<TextView>(R.id.confidence_label)
         val info = view.findViewById<TextView>(R.id.observation_info)
         var editing = false
-        var original = current.fuelCount
+        var original = current.fullCount
         var cycle = current.cycleId
         var selected = original != null
         var saving = false
@@ -458,7 +458,7 @@ class MapManager(
                 } else {
                     saving = true
                     render(slider.progress)
-                    updateFuelStatus(id, slider.progress, location.latitude, location.longitude, original, cycle) { ok ->
+                    submitReport(id, slider.progress, location.latitude, location.longitude, original, cycle) { ok ->
                         saving = false
                         if (ok) popup.dismiss() else render(slider.progress)
                     }
@@ -501,15 +501,15 @@ class MapManager(
                     render(slider.progress)
                 }
                 if (point == null || point.missing) popup.dismiss()
-                else if (!saving && (slider.max != point.totalCapacity || point.fuelCount != original || point.cycleId != cycle)) {
+                else if (!saving && (slider.max != point.totalCapacity || point.fullCount != original || point.cycleId != cycle)) {
                     if (selected && slider.progress != original && slider.max == point.totalCapacity) {
                         message("Данные изменились. Проверьте новое количество")
                     }
-                    original = point.fuelCount
+                    original = point.fullCount
                     cycle = point.cycleId
                     selected = original != null
                     slider.max = point.totalCapacity
-                    slider.progress = point.fuelCount ?: 0
+                    slider.progress = point.fullCount ?: 0
                     render(slider.progress)
                 }
             }
@@ -608,12 +608,18 @@ class MapManager(
         map = null
         binding.mapView.onDestroy()
     }
-    private fun updateFuelStatus(id: Int, count: Int, lat: Double, lng: Double,
+    private fun submitReport(id: Int, count: Int, lat: Double, lng: Double,
                                  original: Int?, cycle: Int, done: (Boolean) -> Unit) {
         activity.lifecycleScope.launch {
             try {
-                val request = UpdateFuelRequest(id, count, lat, lng, original, cycle)
-                val response = RetrofitClient.getApiService(activity).updateFuelStatus(request)
+                val request = ReportRequest(id, count, lat, lng, original, cycle)
+                val api = RetrofitClient.getApiService(activity)
+                val primary = api.submitReport(request)
+                val response = if (primary.code() == 404) {
+                    val legacy = com.google.gson.Gson().toJsonTree(request).asJsonObject
+                    legacy.add("fuel_count", legacy.remove("full_count"))
+                    api.submitLegacyReport(legacy)
+                } else primary
                 when {
                     response.isSuccessful -> message("Отметка принята")
                     response.code() == 429 -> message("Слишком много отметок. Подождите минуту")

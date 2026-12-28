@@ -30,7 +30,7 @@ internal class SiteEditor(private val activity: AppCompatActivity, private val r
         label("%.6f, %.6f".format(lat, lon))
         val known = site?.takeIf { it.totalCapacity > 0 }
         val capacity = number("Всего баков", known?.totalCapacity)
-        label(known?.fuelCount?.let { "Сейчас полных: $it. Изменить можно в карточке." }
+        label(known?.fullCount?.let { "Сейчас полных: $it. Изменить можно в карточке." }
             ?: "Заполненность неизвестна. Отметить её можно в карточке площадки.")
         val status = TextView(activity).apply { form.addView(this) }
         val title = when {
@@ -54,7 +54,7 @@ internal class SiteEditor(private val activity: AppCompatActivity, private val r
                         .setNegativeButton("Отмена", null)
                         .setPositiveButton("Отметить") { _, _ ->
                             submit(dialog, status, SiteRequest(site?.id, lat, lon, site?.totalCapacity ?: 0,
-                                site?.fuelCount, true, site?.revision ?: 0))
+                                site?.fullCount, true, site?.revision ?: 0))
                         }.show()
                 }
             })
@@ -66,7 +66,7 @@ internal class SiteEditor(private val activity: AppCompatActivity, private val r
                 capacity.error = "Укажите число баков от 1"
                 return@setOnClickListener
             }
-            val full = known?.fuelCount
+            val full = known?.fullCount
             if (full != null && full > total) {
                 capacity.error = "Уже заполнено $full баков"
                 return@setOnClickListener

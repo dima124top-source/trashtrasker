@@ -155,8 +155,10 @@ app.use('/api/beta',(req,res,next)=>{
     if(req.path==='/state'){
       const trust=require('../server/trust')
       const steps=trust.aging(db), now=Date.now()
-      const points=JSON.parse(db.prepare('SELECT points FROM tracker WHERE id=1').get().points)
-        .map(p=>trust.inspect(db,p,now,undefined,steps))
+      const rows=db.prepare('PRAGMA user_version').get().user_version>=8
+        ? require('../server/sites').list(db)
+        : JSON.parse(db.prepare('SELECT points FROM tracker WHERE id=1').get().points)
+      const points=rows.map(p=>trust.inspect(db,p,now,undefined,steps))
       const byId=new Map(points.map(p=>[p.id,p]))
       const history=db.prepare('SELECT site,time,afterCount FROM reports ORDER BY id DESC LIMIT 1000').all()
         .filter(r=>byId.has(r.site)).map(r=>({...byId.get(r.site),full_count:r.afterCount,fuel_count:r.afterCount,time:r.time,action:'Отметка жителя'}))

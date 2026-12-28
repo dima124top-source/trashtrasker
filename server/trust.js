@@ -1,3 +1,5 @@
+const sites = require('./sites');
+const countOf = p => Object.hasOwn(p,'full_count') ? p.full_count : p.fuel_count;
 const DAY = 86400000;
 const MINUTE = 60000;
 // Exclusive upper age in minutes, then percent of the original vote weight.
@@ -122,11 +124,11 @@ function inspect(db,point,now=Date.now(),email,steps=aging(db)) {
         updatedAt:time,validUntil:time+lifetime,freshnessPercent:percent,nextChangeAt:percent?nextChange(time):0
       });
     }
-    if (point.fuel_count!=null && point.data_source!=='resident')
-      return result(point.fuel_count,point.data_source??'legacy','stale');
+    if (countOf(point)!=null && point.data_source!=='resident')
+      return result(countOf(point),point.data_source??'legacy','stale');
     return result(null,'unknown','unknown');
   }
-  const vote = consensus(rows,point.fuel_count);
+  const vote = consensus(rows,countOf(point));
   const matching = rows.filter(r=>r.afterCount===vote.fuel_count);
   const updatedAt=Math.max(...matching.map(r=>r.time));
   const lastReport=Math.max(...rows.map(r=>r.time));
@@ -172,9 +174,9 @@ function record(db,email,point,count,now=Date.now()) {
   const user = db.prepare('SELECT trust FROM users WHERE email=?').get(email);
   db.prepare('UPDATE reports SET active=0 WHERE email=? AND site=? AND active=1').run(email,point.id);
   db.prepare(`INSERT INTO reports(email,site,beforeCount,afterCount,time,score,weight,active,cycle_id)
-    VALUES(?,?,?,?,?,?,?,1,?)`).run(email,point.id,point.fuel_count,count,now,recent?0:1,weight(user.trust),point.cycle_id??0);
+    VALUES(?,?,?,?,?,?,?,1,?)`).run(email,point.id,countOf(point),count,now,recent?0:1,weight(user.trust),point.cycle_id??0);
   const rows = votes(db,point.id,now);
-  const result = consensus(rows,point.fuel_count);
+  const result = consensus(rows,countOf(point));
   if (result.confidence==='high' && count===result.fuel_count) {
     const matching = rows.filter(r=>r.afterCount===count);
     for (const report of matching) {
@@ -195,17 +197,11 @@ function review(db,id,reason,actor='CLI') {
     .run(reason,amount,id);
   if (amount<0) {
     db.prepare('UPDATE reports SET score=0 WHERE id=?').run(id);
-    const snapshot = db.prepare('SELECT points FROM tracker WHERE id=1').get();
-    if (snapshot && row.active) {
-      const points = JSON.parse(snapshot.points);
-      const point = points.find(p=>p.id===row.site);
-      if (point) {
-        const state = inspect(db,point);
-        point.fuel_count = state.full_count;
-        point.data_source = state.data_source;
-        point.revision = (point.revision??0)+1;
-        db.prepare('UPDATE tracker SET points=? WHERE id=1').run(JSON.stringify(points));
-      }
+    const point = row.active && sites.get(db,row.site);
+    if (point) {
+      const state = inspect(db,point);
+      sites.write(db,{...point,full_count:state.full_count,data_source:state.data_source,
+        revision:point.revision+1},reason,actor);
     }
   }
   const before=db.prepare('SELECT trust FROM users WHERE email=?').get(row.email).trust;
