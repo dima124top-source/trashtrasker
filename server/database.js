@@ -7,8 +7,8 @@ module.exports = function open(file, server) {
   const db = new DatabaseSync(file + '.sqlite');
   const version=db.prepare('PRAGMA user_version').get().user_version;
   try {
-    if (version>8) throw Error('Unsupported database version '+version);
-    if (version && version<8) require('./backup').beforeMigration(db,file);
+    if (version>9) throw Error('Unsupported database version '+version);
+    if (version && version<9) require('./backup').beforeMigration(db,file);
     transaction(migrate);
   } catch (error) {
     db.close();
@@ -114,6 +114,14 @@ module.exports = function open(file, server) {
       `);
     }
     if (version<8) sites.migrate(db,file);
+    if (version<9) db.exec(`
+      ALTER TABLE users RENAME COLUMN role TO old_role;
+      ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'resident'
+        CHECK(role IN ('resident','driver','dispatcher','admin'));
+      UPDATE users SET role=old_role;
+      ALTER TABLE users DROP COLUMN old_role;
+      PRAGMA user_version=9;
+    `);
   }
   function collect(site, now, actor, beforeCount=null) {
     const cycle = (site.cycle_id??0)+1;

@@ -449,7 +449,7 @@ test('v5 migration clears rejected aggregates and preserves valid observations a
   const states=points.map(p=>require('./trust').inspect(migrated,p,now));
   assert.deepEqual(states.map(p=>[p.full_count,p.data_source]),[[null,'unknown'],[4,'resident'],[2,'legacy']]);
   assert.equal(migrated.prepare('SELECT count(*) n FROM reports').get().n,2);
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,8);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,9);
 });
 
 test('dispatch distinguishes absolute freshness from agreement and capacity',()=>{
@@ -709,4 +709,72 @@ test('v8 migration is atomic, preserves records and produces restorable backups'
     assert.deepEqual(copy.prepare('SELECT * FROM '+table).all(),db.prepare('SELECT * FROM '+table).all());
   assert.equal(copy.prepare('SELECT role FROM users').get().role,'resident');
   assert.deepEqual(copy.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('role changes revoke sessions and limit staff operations by role',async t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-roles-'));
+  const file=join(dir,'points.json');
+  const server=createTracker(file,[key]);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{
+    await new Promise(resolve=>server.close(resolve));
+    fs.rmSync(dir,{recursive:true,force:true});
+  });
+  const api=(path,token,body)=>fetch('http://127.0.0.1:'+server.address().port+'/'+path,{
+    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    method:body?'POST':'GET',body:JSON.stringify(body)
+  });
+  const account={email:'staff@example.org',password:'example-password',role:'admin'};
+  const people='admin/trust/residents';
+  let token=(await (await api('api/auth/register',key,account)).json()).token;
+  const [user]=(await (await api(people,key)).json()).users;
+  assert.equal(user.role,'resident');
+  const change={uid:user.uid,action:'role',version:user.version,reason:'test',role:'admin'};
+  assert.equal((await api(people,token,change)).status,403);
+  assert.equal((await api(people,key,{...change,role:'invalid'})).status,400);
+  assert.equal((await api(people,key,{...change,reason:' '})).status,400);
+  await api('save_site',key,{lat:58,lon:97,total_capacity:5,missing:false});
+  let revision=1;
+  for(const role of ['driver','dispatcher','admin','resident']){
+    change.role=role;
+    assert.equal((await api(people,key,change)).status,204);
+    assert.equal((await api(people,key,change)).status,409);
+    change.version++;
+    assert.equal((await api('api/auth/me',token)).status,401);
+    token=(await (await api('api/auth/login',key,account)).json()).token;
+    assert.equal((await (await api('api/profile',token)).json()).role,role);
+    assert.equal((await api(people,token)).status,role==='admin'?200:403);
+    assert.equal((await api('admin/trust/dispatch',token)).status,['admin','dispatcher'].includes(role)?200:403);
+    if(role!=='admin')assert.equal((await api(people,token,{...change,role:'admin'})).status,403);
+    const result=await api('admin/trust/collection',token,{id:1,revision,actor:'fake'});
+    assert.equal(result.status,role==='resident'?403:204);
+    revision++;
+  }
+  const audit=(await (await api(people+'?tab=audit',key)).json()).rows;
+  assert.deepEqual(audit.map(r=>[r.previous,r.result]),[
+    ['admin','resident'],['dispatcher','admin'],['driver','dispatcher'],['resident','driver']]);
+  const db=new (require('node:sqlite').DatabaseSync)(file+'.sqlite',{readOnly:true});
+  try {assert.deepEqual(db.prepare('SELECT actor FROM collections').all().map(r=>r.actor),Array(3).fill(user.uid))}
+  finally {db.close()}
+});
+
+test('v8 accounts keep their roles and sessions during v9 migration',t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-v9-'));
+  const file=join(dir,'points.json');
+  const server=new (require('node:events').EventEmitter)();
+  t.after(()=>{server.emit('close');fs.rmSync(dir,{recursive:true,force:true})});
+  const open=require('./database');
+  const db=open(file,server).db;
+  db.exec(`ALTER TABLE users DROP COLUMN role;
+    ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'resident'
+      CHECK(role IN ('resident','driver','dispatcher'));
+    INSERT INTO users(email,salt,hash,sessions,role) VALUES('a','s','h','[{}]','driver');
+    PRAGMA user_version=8;`);
+  server.emit('close');
+  const migrated=open(file,server).db;
+  const user=migrated.prepare('SELECT role,sessions FROM users').get();
+  assert.deepEqual([user.role,user.sessions],['driver','[{}]']);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version,9);
+  assert.equal(fs.readdirSync(file+'.backups').length,1);
+  assert.throws(()=>migrated.exec("UPDATE users SET role='unknown'"),/CHECK/);
 });

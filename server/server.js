@@ -47,10 +47,17 @@ function createTracker(file, keys, mailer, backupDir) {
     if (!authorized(req)) return res.sendStatus(401);
     next();
   });
-  // Only the panel's private credential may access resident records.
+  // The first private key belongs to the panel. Other keys confer no staff rights.
   app.use('/admin/trust',(req,res,next)=>{
     const header=Buffer.from(req.headers.authorization || '');
-    if (header.length!==allowed[0].length || !timingSafeEqual(header,allowed[0])) return res.sendStatus(403);
+    const panel=header.length===allowed[0].length && timingSafeEqual(header,allowed[0]);
+    const user=panel ? null : session(req);
+    const role=panel ? 'admin' : user?.role;
+    const dispatch=req.method==='GET' && req.path==='/dispatch';
+    const collect=req.method==='POST' && req.path==='/collection';
+    if (role!=='admin' && !(role==='dispatcher' && (dispatch || collect)) &&
+        !(role==='driver' && collect)) return res.sendStatus(403);
+    req.actor=panel ? 'admin' : user.uid;
     next();
   });
   require('./residents').routes(app,storage,io);
@@ -82,7 +89,7 @@ function createTracker(file, keys, mailer, backupDir) {
     const report=storage.db.prepare('SELECT site,verdict FROM reports WHERE id=?').get(id);
     if (!report) return res.sendStatus(404);
     if (report.verdict!==null) return res.sendStatus(409);
-    storage.transaction(()=>trust.review(storage.db,id,decision,'admin'));
+    storage.transaction(()=>trust.review(storage.db,id,decision,req.actor));
     changedSite(res,report.site);
   });
   app.get('/health', (_, res) => res.json({ status: 'ok' }));
@@ -119,7 +126,7 @@ function createTracker(file, keys, mailer, backupDir) {
     changedSite(res,next.id);
   }
 
-  // The private panel records a driver's confirmation. Residents cannot close a cycle.
+  // The authenticated actor is recorded with the collection.
   app.post('/admin/trust/collection',(req,res)=>{
     const {id,revision,before_count=null}=req.body??{};
     if (!Number.isSafeInteger(id) || !Number.isSafeInteger(revision)) return res.sendStatus(400);
@@ -128,7 +135,7 @@ function createTracker(file, keys, mailer, backupDir) {
     if (site.missing || revision!==(site.revision??0)) return res.sendStatus(409);
     if (before_count!==null && (!Number.isSafeInteger(before_count) ||
         before_count<0 || before_count>site.total_capacity)) return res.sendStatus(400);
-    storage.collect(site,Date.now(),'admin',before_count);
+    storage.collect(site,Date.now(),req.actor,before_count);
     changedSite(res,id);
   });
 

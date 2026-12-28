@@ -57,11 +57,16 @@ function routes(app,{db,transaction},io) {
     res.json({now,user,rows:rows.slice(0,25),more:rows.length>25});
   });
   app.post(path,(req,res)=>{
-    const {uid,action,days,reason,delta,version}=req.body||{};
+    const {uid,action,days,reason,delta,version,role}=req.body||{};
     if(typeof uid!=='string'||typeof reason!=='string'||!reason.trim()||reason.length>400 ||
-       !['block','unblock','revoke','adjust'].includes(action))return res.sendStatus(400);
-    const user=db.prepare('SELECT email,trust,blocked,version FROM users WHERE uid=?').get(uid);
+       !['block','unblock','revoke','adjust','role'].includes(action))return res.sendStatus(400);
+    const user=db.prepare('SELECT email,role,trust,blocked,version FROM users WHERE uid=?').get(uid);
     if(!user)return res.sendStatus(404);
+    if(action==='role'){
+      if(!['resident','driver','dispatcher','admin'].includes(role))return res.sendStatus(400);
+      if(role===user.role)return res.sendStatus(409);
+    }
+    const revoke=['block','revoke','role'].includes(action);
     const now=Date.now();
     const blocked=user.blocked===-1 || user.blocked>now;
     if(version!==user.version || (action==='block'&&blocked) || (action==='unblock'&&!blocked))
@@ -82,14 +87,19 @@ function routes(app,{db,transaction},io) {
         result=action==='unblock'?0:days===-1?-1:now+days*DAY;
         db.prepare('UPDATE users SET blocked=? WHERE uid=?').run(result,uid);
       }
-      if(action==='block'||action==='revoke'){
+      if(action==='role'){
+        previous=user.role;
+        result=role;
+        db.prepare('UPDATE users SET role=? WHERE uid=?').run(role,uid);
+      }
+      if(revoke){
         db.prepare("UPDATE users SET sessions='[]' WHERE uid=?").run(uid);
         db.prepare('DELETE FROM codes WHERE email=?').run(email);
       }
       db.prepare('UPDATE users SET version=version+1 WHERE uid=?').run(uid);
-      audit(db,'admin',email,action,reason.trim(),previous,result);
+      audit(db,req.actor,email,action,reason.trim(),previous,result);
     });
-    if(action==='block'||action==='revoke'){
+    if(revoke){
       for(const socket of io.sockets.sockets.values())
         if(socket.data.email===email) socket.disconnect(true);
     }

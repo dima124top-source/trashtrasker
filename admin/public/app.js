@@ -515,7 +515,8 @@ function trustPanel(root,reset){
 function residentsPanel(root,reset){
  if(!reset && root.refreshResidents && $('#residents')){root.refreshResidents();return}
  const faces=['🌱','🌲','🦊','🐻','🦉','🌍']
- const labels={block:'Блокировка',unblock:'Разблокировка',revoke:'Завершение всех сеансов',adjust:'Корректировка доверия',
+ const roles={resident:'Житель',driver:'Водитель',dispatcher:'Диспетчер',admin:'Администратор'}
+ const labels={role:'Смена роли',block:'Блокировка',unblock:'Разблокировка',revoke:'Завершение всех сеансов',adjust:'Корректировка доверия',
   manual:'Ручная корректировка',peer:'Совпадение отметок',driver:'Подтверждено водителем до вывоза',verified:'Подтверждение почты',staff:'Подтверждено сотрудником',
   false_report:'Ложная отметка',abuse:'Систематический обман'}
  const date=t=>t?new Date(t).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Нет данных'
@@ -543,9 +544,9 @@ function residentsPanel(root,reset){
   const found=users.filter(u=>(!filter.value||check[filter.value](u))&&(u.name+' '+u.email).toLowerCase().includes(q))
   const key=sort.value
   found.sort((a,b)=>key==='name'?a.name.localeCompare(b.name,'ru'):key==='low'?a.trust-b.trust:b[key]-a[key])
-  $('#people').innerHTML=table(['Житель','Доверие','Рейтинг','Отметок','Последняя активность','Доступ'],found.map(u=>[
+  $('#people').innerHTML=table(['Пользователь','Роль','Доверие','Рейтинг','Отметок','Последняя активность','Доступ'],found.map(u=>[
    '<button data-person="'+u.uid+'">'+face(u)+'</button><small>'+esc(u.email)+'</small>',
-   u.trust+' / 100',u.rating,u.total,date(u.seen),'<span class="'+(blocked(u)?'restricted':'available')+'">'+status(u)+'</span>']))
+   roles[u.role],u.trust+' / 100',u.rating,u.total,date(u.seen),'<span class="'+(blocked(u)?'restricted':'available')+'">'+status(u)+'</span>']))
  }
  query.oninput=filter.onchange=sort.onchange=list
  $('#audit').onclick=()=>open('','audit')
@@ -555,7 +556,7 @@ function residentsPanel(root,reset){
  function history(r){
   if(tab==='reports')return [date(r.time),'№ '+r.site,(r.beforeCount??'?')+' → '+r.afterCount,r.score,labels[r.verdict]||'Без решения']
   if(tab==='events')return [date(r.time),labels[r.reason]||esc(r.reason),r.site?'№ '+r.site:'—',(r.delta>0?'+':'')+r.delta]
-  const change=r.action==='block'||r.action==='unblock'?until(r.result):r.result==null?'—':r.previous+' → '+r.result
+  const change=r.action==='role'?roles[r.previous]+' → '+roles[r.result]:r.action==='block'||r.action==='unblock'?until(r.result):r.result==null?'—':r.previous+' → '+r.result
   return [date(r.time),esc(r.actor),esc(r.email),labels[r.action]+(r.report?' №'+r.report:''),change,
     '<span class="audit-note">'+esc(r.report?labels[r.reason]:r.reason)+'</span>']
  }
@@ -563,10 +564,10 @@ function residentsPanel(root,reset){
   const heads={reports:['Время','Площадка','Полных баков','Рейтинг','Решение'],events:['Время','Основание','Площадка','Баллы'],audit:['Время','Автор','Житель','Действие','Результат','Основание']}
   const tabs={reports:'Отметки',events:'Доверие',audit:'Журнал действий'}
   card.innerHTML='<button data-back>← Все жители</button>'+(u?`
-    <h2>${face(u)}</h2><p>${esc(u.email)} · ${u.verified?'Почта подтверждена':'Почта не подтверждена'} · ${status(u)}</p>
+    <h2>${face(u)}</h2><p>Роль · <b>${roles[u.role]}</b></p><p>${esc(u.email)} · ${u.verified?'Почта подтверждена':'Почта не подтверждена'} · ${status(u)}</p>
     <p>Регистрация — ${date(u.registered)} · Последняя активность — ${date(u.seen)}</p>
     <p>Доверие <b>${u.trust}/100</b> · Рейтинг <b>${u.rating}</b> · Отметок <b>${u.total}</b> · Подтверждено сотрудником <b>${u.confirmed}</b> · Отклонено <b>${u.rejected}</b></p>
-    <div class="row"><button data-action="adjust">Изменить доверие</button><button data-action="revoke">Завершить сеансы</button>
+    <div class="row"><button data-action="role">Изменить роль</button><button data-action="adjust">Изменить доверие</button><button data-action="revoke">Завершить сеансы</button>
     ${blocked(u)?'<button data-action="unblock">Разблокировать</button>':'<button class="restricted" data-action="block">Заблокировать</button>'}</div>
     <div class="row">${Object.entries(tabs).map(([k,v])=>'<button data-tab="'+k+'" class="'+(tab===k?'primary':'')+'">'+v+'</button>').join('')}</div>`:'<h2>Журнал действий с жителями</h2>')+
     table(heads[tab],rows.map(history))+
@@ -576,6 +577,7 @@ function residentsPanel(root,reset){
  function manage(u,action){
   const dialog=document.createElement('dialog')
   dialog.innerHTML=`<form><h2>${labels[action]}</h2><p>${esc(u.email)}</p>
+   ${action==='role'?'<label>Новая роль<select name="role" required><option value="">Выберите роль</option>'+Object.entries(roles).filter(([k])=>k!==u.role).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join('')+'</select></label><p>Все сеансы завершатся. Администратор получит доступ к данным и правам пользователей через API. Вход в веб-панель отдельный.</p>':''}
    ${action==='block'?'<label>Срок<select name="days"><option value="1">1 день</option><option value="7">7 дней</option><option value="30">30 дней</option><option value="-1">Бессрочно</option></select></label><p>Все сеансы будут завершены.</p>':''}
    ${action==='adjust'?'<label>Изменение в баллах (сейчас '+u.trust+')<input required type="number" name="delta" min="'+(-u.trust)+'" max="'+(100-u.trust)+'" placeholder="Например, −5 или 3"></label>':''}
    <label>Причина<input name="reason" required maxlength="400" pattern=".*\\S.*" autocomplete="off"></label>
@@ -589,7 +591,7 @@ function residentsPanel(root,reset){
    const save=dialog.querySelector('.primary')
    save.disabled=true
    try{
-    await api('residents',{uid:u.uid,version:u.version,action,reason:data.reason,days:Number(data.days),delta:Number(data.delta)})
+    await api('residents',{uid:u.uid,version:u.version,action,role:data.role,reason:data.reason,days:Number(data.days),delta:Number(data.delta)})
     dialog.close();toast('Изменения сохранены');load()
    }catch(err){dialog.querySelector('.error').textContent=err.message;save.disabled=false}
   }

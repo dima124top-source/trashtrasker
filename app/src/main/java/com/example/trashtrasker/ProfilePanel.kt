@@ -81,6 +81,13 @@ internal class ProfilePanel(private val host: MainActivity) : LinearLayout(host)
         card.addView(label(host.email,15))
         card.addView(label("Отметок: ${p.total}     Рейтинг: ${p.rating}",18,true))
         card.addView(label("За отметку — 1 балл раз в 24 часа на каждой площадке.",13))
+        val roleName = when (p.role) {
+            "admin" -> "Администратор"
+            "dispatcher" -> "Диспетчер"
+            "driver" -> "Водитель"
+            else -> "Житель"
+        }
+        card.addView(label("Роль · $roleName", 15))
         p.trust?.let { trust ->
             val level = listOf("Низкое доверие","Новичок","Участник","Надёжный","Эксперт")[(trust/20).coerceIn(0,4)]
             card.addView(label("Доверие  $trust / 100  ·  $level",17,true))

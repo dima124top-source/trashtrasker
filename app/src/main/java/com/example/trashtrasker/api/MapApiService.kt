@@ -33,7 +33,7 @@ data class Session(val email: String, val token: String)
 data class Report(val id:Long, val site:Int, val beforeCount:Int?, val afterCount:Int, val time:Long, val score:Int, val verdict:String? = null)
 data class TrustEvent(val time:Long, val reason:String, val delta:Int, val site:Int?)
 data class Profile(val trust:Int?, val trustWeight:Double?, val events:List<TrustEvent>?, val name:String, val avatar:Int, val verified:Boolean, val total:Int,
-                   val rating:Int, val more:Boolean, val history:List<Report>)
+                   val rating:Int, val more:Boolean, val history:List<Report>, val role:String? = null)
 data class ProfileEdit(val name:String, val avatar:Int)
 data class EmailCode(val purpose:String, val email:String, val code:String?=null, val password:String?=null)
 

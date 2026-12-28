@@ -181,6 +181,10 @@ test('admin login, creation, revision conflicts, soft removal, sign out',async t
     assert.deepEqual(audit.map(r=>r.action),['block','unblock','block','revoke','adjust','staff'])
     assert.equal(audit[0].actor,'admin')
     assert.equal(audit[0].reason,'test')
+    assert.equal(await change('role',5,{role:'driver'}),204)
+    assert.equal((await directory()).role,'driver')
+    assert.equal((await signIn()).status,403)
+    assert.equal((await list('audit'))[0].previous,'resident')
   })
   const current=(await (await call('state?refresh=1')).json()).points[0]
   assert.equal(current.confidence,'pending')
