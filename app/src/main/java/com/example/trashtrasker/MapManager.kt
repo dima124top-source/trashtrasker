@@ -288,7 +288,7 @@ class MapManager(
                 addStringProperty("detail", if (point.missing) "Площадка отсутствует"
                     else if (point.fullCount == null) "${point.statusLabel()} · Баков: ${point.totalCapacity}"
                     else "Полных: ${point.fullCount} из ${point.totalCapacity} · ${point.statusLabel()}")
-                addStringProperty("icon", "bin-${if (point.missing) -2 else point.fullCount?.let { percent(it, point.totalCapacity) } ?: -1}")
+                addStringProperty("icon", "bin-${point.markerValue()}")
             }
         }
         pages.update(features)
@@ -555,14 +555,16 @@ class MapManager(
                 return
             }
             val loc = bestLocation()
-            if (loc != null && loc.usable()) {
+            val age = loc?.ageNs()
+            val accuracy = loc?.takeIf { it.hasAccuracy() }?.accuracy
+            if (loc != null && age != null && accuracy != null && usableFix(age, accuracy)) {
                 cancelAttempt()
                 val distance = FloatArray(1)
                 Location.distanceBetween(loc.latitude,loc.longitude,current.lat,current.lng,distance)
                 showLocation(distanceExplanation(distance[0]), distance[0]<=100f, distant=distance[0]>100f)
                 return
             }
-            if (attempt == null) {
+            if (needsLocationRequest(age, accuracy, attempt != null)) {
                 started = SystemClock.elapsedRealtime()
                 val token = CancellationTokenSource()
                 attempt = token
@@ -570,7 +572,7 @@ class MapManager(
             }
             val elapsed = SystemClock.elapsedRealtime() - started
             val expired = elapsed >= LOCATION_WAIT_MS
-            val hint = locationExplanation(loc?.ageNs(),loc?.takeIf { it.hasAccuracy() }?.accuracy,elapsed)
+            val hint = locationExplanation(age,accuracy,elapsed)
             showLocation(hint, false, expired, if (expired) "Повторить поиск" else null) {
                 cancelAttempt()
                 updateDistance()

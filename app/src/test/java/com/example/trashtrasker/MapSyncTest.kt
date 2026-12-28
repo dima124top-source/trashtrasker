@@ -12,6 +12,19 @@ class MapSyncTest {
     private val first = MapPoint(id=1, totalCapacity=5, fullCount=4, lat=58.0, lng=97.0, revision=3)
     private val second = first.copy(id=2)
 
+    @Test fun expiredSnapshotTurnsGrayUntilARefreshReplacesIt() {
+        val saved = first.copy(validUntil=200, confidence="high", support=2, reportCount=2)
+        assertEquals("#FC923C", fillHex(saved.offlineAt(199).markerValue()))
+        val expired = saved.offlineAt(200)
+        assertEquals("#657481", fillHex(expired.markerValue()))
+        assertEquals(0, expired.support)
+        assertEquals(0, expired.reportCount)
+        val fresh = first.copy(fullCount=0, revision=4)
+        val refreshed = mergeSite(listOf(expired), fresh).single()
+        assertEquals("#007650", fillHex(refreshed.markerValue()))
+        assertEquals(-2, refreshed.copy(missing=true).markerValue())
+    }
+
     @Test fun changeOnlyTargetAndIgnoreOlderRevision() {
         val initial = listOf(first,second)
         val changed = first.copy(revision=4,fullCount=2)

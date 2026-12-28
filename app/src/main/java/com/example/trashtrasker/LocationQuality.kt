@@ -6,6 +6,10 @@ private const val MAX_AGE_NS = 30_000_000_000L
 internal fun usableFix(ageNanos: Long, accuracyMeters: Float): Boolean =
     ageNanos in 0L..MAX_AGE_NS && accuracyMeters in 0f..50f
 
+// Keep one request per attempt. On timeout the user can explicitly retry.
+internal fun needsLocationRequest(ageNanos: Long?, accuracy: Float?, attempted: Boolean) =
+    !attempted && (ageNanos == null || accuracy == null || !usableFix(ageNanos, accuracy))
+
 internal fun locationExplanation(ageNanos: Long?, accuracy: Float?, elapsedMs: Long): String {
     val old = ageNanos != null && ageNanos !in 0L..MAX_AGE_NS
     val poor = !old && accuracy != null && accuracy.isFinite() && accuracy > 50f

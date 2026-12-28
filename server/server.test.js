@@ -575,6 +575,58 @@ test('v7 translates all five saved categories only once without changing trust',
   }
 });
 
+test('concurrent Android reports, corrections, distance, moderation and capacity',async t=>{
+  const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-parallel-'));
+  const file=join(dir,'points.json');
+  const server=createTracker(file,[key]);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{
+    await new Promise(resolve=>server.close(resolve));
+    fs.rmSync(dir,{recursive:true,force:true});
+  });
+  const api=(path,token,body)=>fetch('http://127.0.0.1:'+server.address().port+'/'+path,{
+    headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    method:body?'POST':'GET',body:JSON.stringify(body)
+  });
+  const register=async email=>{
+    const response=await api('api/auth/register',key,{email,password:'example-password'});
+    assert.equal(response.status,200);
+    return (await response.json()).token;
+  };
+  const a=await register('a@example.org'), b=await register('b@example.org');
+  const site={lat:58,lon:97,total_capacity:5,missing:false};
+  assert.equal((await api('save_site',key,site)).status,204);
+  const read=async token=>(await (await api('get_points?id=1',token)).json())[0];
+  const report=async (token,full_count,prev,user_lat=58)=>(await api('api/reports',token,{
+    id:1,user_lat,user_lon:97,cycle_id:0,full_count,previous_count:prev,previous_unknown:prev==null
+  })).status;
+  assert.equal(await report(a,5,undefined,59),403);
+  assert.deepEqual(await Promise.all([report(a,5),report(b,5)]),[204,204]);
+  const confirmed=await read(a);
+  assert.deepEqual([confirmed.full_count,confirmed.confidence,confirmed.support,confirmed.report_count],
+    [5,'high',2,2]);
+  assert.equal(await report(a,1,5),204);
+  assert.equal(await report(a,1,(await read(a)).full_count),204);
+  assert.equal(await report(a,3),409);
+  const conflict=await read(a);
+  assert.deepEqual([conflict.confidence,conflict.report_count,conflict.ownCount,(await read(b)).ownCount],
+    ['conflict',2,1,5]);
+  const profile=async token=>(await api('api/profile',token)).json();
+  const resident=await profile(b);
+  assert.equal(resident.rating,1);
+  assert.equal((await api('admin/trust',key,{id:resident.history[0].id,decision:'false_report'})).status,204);
+  assert.equal((await profile(b)).rating,0);
+  const remaining=await read(a);
+  assert.deepEqual([remaining.full_count,remaining.report_count,remaining.confidence],[1,1,'pending']);
+  const resize={...site,id:1,total_capacity:2,full_count:1,revision:remaining.revision};
+  assert.equal((await api('save_site',key,resize)).status,204);
+  const resized=await read(a);
+  assert.deepEqual([resized.total_capacity,resized.full_count,resized.report_count,resized.ownCount],
+    [2,null,0,undefined]);
+  assert.equal(await report(a,5),400);
+  assert.equal((await api('save_site',key,resize)).status,409);
+});
+
 test('v8 migration is atomic, preserves records and produces restorable backups',t=>{
   const dir=fs.mkdtempSync(join(require('node:os').tmpdir(),'tracker-v8-'));
   const file=join(dir,'points.json');

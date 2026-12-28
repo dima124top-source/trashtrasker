@@ -196,9 +196,14 @@ function createTracker(file, keys, mailer, backupDir) {
     if (full_count < 0 || full_count > point.total_capacity) return res.sendStatus(400);
     if (distance(point, user_lat, user_lon) > 100) return res.sendStatus(403);
     if ((req.body.cycle_id??0)!==point.cycle_id) return res.sendStatus(409);
-    if (req.body.previous_unknown===true && point.full_count!==null) return res.sendStatus(409);
-    if (previous_count !== undefined && previous_count !== point.full_count) return res.sendStatus(409);
     const user = session(req);
+    const stale = (req.body.previous_unknown===true && point.full_count!==null) ||
+      (previous_count !== undefined && previous_count !== point.full_count);
+    // Another resident's observation changes the aggregate, but cannot
+    // invalidate an independent vote from the same collection cycle.
+    if (stale && (!user || point.data_source!=='resident' || !point.report_count ||
+        storage.db.prepare('SELECT 1 FROM reports WHERE site=? AND email=? AND active=1').get(id,user.email)))
+      return res.sendStatus(409);
     if (user) {
       const status = trust.check(storage.db,user.email,id,full_count);
       if (status) return res.sendStatus(status);

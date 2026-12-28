@@ -5,6 +5,13 @@ import android.graphics.*
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import com.example.trashtrasker.models.MapPoint
+
+internal fun MapPoint.markerValue(): Int = when {
+    missing -> -2
+    fullCount == null -> -1
+    else -> percent(fullCount, totalCapacity)
+}
 
 internal fun relativeAge(time: Long, now: Long = System.currentTimeMillis()): String {
     val minutes = (now - time) / 60000
